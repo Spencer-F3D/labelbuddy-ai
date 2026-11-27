@@ -88,11 +88,15 @@ const ROUTES: Record<string, { handler: Handler; method: 'GET' | 'POST' }> = {
  *   會從 `capacitor://localhost` 或 `http://localhost` 發出請求 ——
  *   那是不同的來源，沒有這些標頭會被瀏覽器擋下。
  *   這個 API 不使用 cookie 或憑證，所以 `*` 是安全的。
+ *
+ * ★ 2026-11-27：`X-Gemini-Key` 已從白名單移除。
+ *   伺服器不再接受「前端自備金鑰」（`server/core.ts` 的 `resolveClientKey` 已刪除），
+ *   留著它只會讓人誤以為那條路徑還在。
  */
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, X-Gemini-Key',
+  'Access-Control-Allow-Headers': 'Content-Type',
   'Access-Control-Max-Age': '86400',
 };
 

@@ -87,7 +87,7 @@ export const OnboardingLanguageStep: React.FC<OnboardingLanguageStepProps> = ({
        所以只能靠 id 認 —— 用文案認的話，改一次文案就會失效。 */
     <div
       id="onboarding-language-gate"
-      className="fixed inset-0 z-[60] bg-slate-100 overflow-y-auto"
+      className="fixed inset-0 z-[60] bg-slate-100 overflow-y-auto min-[520px]:absolute"
     >
       {/* ★★ 2026-10-02 使用者明確指定：**這一頁不用向下滾動就看完整頁。**
           （原本「不用滾動」的要求被誤解成介紹頁 —— 介紹頁改成保留說明、接受滾動。）
@@ -105,7 +105,10 @@ export const OnboardingLanguageStep: React.FC<OnboardingLanguageStepProps> = ({
 
           ⚠️ 選項仍是 76px 高（一般規範 48px），長者手指較難精準點擊。
               這是**刻意的**：這一頁只有兩顆按鈕，寧可高一點也不要誤按。 */}
-      <div className="mx-auto w-full max-w-[560px] min-h-screen flex flex-col justify-center p-[14px] gap-[12px]">
+      {/* ⚠️ `min-h-screen min-[520px]:min-h-full`：桌機時這一頁被放進
+          380×660 手機框內，`min-h-screen`（100vh）會比框還高 240px，
+          於是內容被推出框外、看起來像被裁掉。框內要用 `min-h-full`。 */}
+      <div className="mx-auto w-full max-w-[560px] min-h-screen min-[520px]:min-h-full flex flex-col justify-center p-[14px] gap-[12px]">
         {/* 品牌區：用中性內容，不偏任何一種語言 */}
         <div className="flex flex-col items-center gap-2">
           <span

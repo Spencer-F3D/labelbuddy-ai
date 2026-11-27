@@ -1,8 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- ⚠️ 2026-11-27：allowBackup 由 true 改為 false。
+         【為什麼】App 把飲食紀錄、勾選的慢性病、身分設定都存在 WebView 的
+         localStorage 裡（沒有帳號、沒有伺服器資料庫）。allowBackup="true"
+         會讓 Android 把整個 WebView 資料目錄自動備份到使用者的 Google 雲端硬碟，
+         於是「紀錄只存在這台裝置」這句隱私承諾就變成不成立的。
+         對長輩使用者的慢性病資料來說，這個風險不值得換那點備份便利。 -->
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"

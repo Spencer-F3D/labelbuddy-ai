@@ -94,7 +94,7 @@ export const ClearAllDataSection: React.FC = () => {
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-[70] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 min-[520px]:absolute z-[70] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div className="bg-white w-full max-w-md rounded-3xl p-5 border-4 border-rose-600 flex flex-col gap-4 max-h-[90%] overflow-y-auto">
             {/* 標題列 */}

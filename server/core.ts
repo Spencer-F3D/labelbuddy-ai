@@ -255,16 +255,24 @@ export function providerKeys(): Record<ProviderName, string> {
  * 這是「兩家一起用、不會很快用完一家」的核心：
  * 例如 Gemini 用了 1/1500、OpenRouter 用了 1/50，下一輪會優先選 Gemini。
  */
-function orderedProviders(hasClientKey: boolean, hasImage = false): ProviderName[] {
+/**
+ * 挑選供應商順序（依「今日已用 / 每日上限」由低到高）。
+ *
+ * ★ 2026-11-27：移除了「前端自備金鑰」這條路徑。
+ *   原因：`/api/*` 是公開端點（Worker 的 CORS 是 `*`，見 `worker.ts`），
+ *   原本任何人都能在 header 塞一把自己的 OpenRouter key 進來，
+ *   讓這台伺服器替他的金鑰發請求 —— 等於一個免費的 AI 代理。
+ *   而**前後端都已經沒有任何地方在送那把 key**（`src/` 與 `scripts/` 零引用），
+ *   所以收掉它不會影響任何現役功能。
+ */
+function orderedProviders(hasImage = false): ProviderName[] {
   rollDateIfNeeded();
   const keys = providerKeys();
   const now = Date.now();
 
   return (['nvidia', 'gemini', 'openrouter'] as ProviderName[])
     .filter((name) => {
-      // 前端自備金鑰一律走 OpenRouter（避免使用伺服器端的 Gemini 額度）
-      if (hasClientKey && name === 'gemini') return false;
-      if (!hasClientKey && !isValidKey(keys[name])) return false;
+      if (!isValidKey(keys[name])) return false;
       if (providerState[name].disabledUntil > now) return false;
       /**
        * ★★ NIM 已驗證可用的都是**文字**模型，收不下圖片。
@@ -281,15 +289,6 @@ function orderedProviders(hasClientKey: boolean, hasImage = false): ProviderName
       (a, b) =>
         providerState[a].usedToday / DAILY_QUOTA[a] - providerState[b].usedToday / DAILY_QUOTA[b]
     );
-}
-
-/**
- * 取得前端自備的金鑰。
- * 註：`x-gemini-key` 是舊命名，因既有元件仍在使用而保留相容。
- */
-function resolveClientKey(req: PlatformRequest): string {
-  const fromClient = (req.headers['x-gemini-key'] as string) || req.body?.apiKey;
-  return String(fromClient || '').trim();
 }
 
 export function isValidKey(key: string): boolean {
@@ -940,10 +939,15 @@ export async function callAiModel(
   req: PlatformRequest,
   options: AiCallOptions
 ): Promise<{ data: any; model: string; provider: ProviderName; rawText: string } | null> {
-  const clientKey = resolveClientKey(req);
+  /**
+   * ⚠️ `req` 目前**沒有被用到**（2026-11-27 收掉「前端自備金鑰」之後）。
+   *    保留這個參數是因為 `handlers.ts` 的 5 個呼叫點都傳它，
+   *    而且未來若要加「依來源位址限流」之類的東西會需要它。
+   *    不要為此改動 5 個呼叫點 —— 那是純粹的 churn。
+   */
   const keys = providerKeys();
   // ⚠️ 要把「有沒有圖片」傳進去 —— NIM 是文字模型（見 orderedProviders 的說明）
-  const order = orderedProviders(!!clientKey, !!options.image);
+  const order = orderedProviders(!!options.image);
 
   if (order.length === 0) {
     console.log('[LabelBuddy AI] 沒有可用的 AI 供應商（金鑰未設定，或全部在冷卻中）');
@@ -952,7 +956,7 @@ export async function callAiModel(
 
   for (const name of order) {
     // OpenRouter 免費額度用盡時直接跳過，省下一次註定失敗的往返
-    if (name === 'openrouter' && !clientKey) {
+    if (name === 'openrouter') {
       const quota = await getOpenRouterQuota();
       if (quota && quota.remaining <= 0) {
         console.log(
@@ -962,7 +966,7 @@ export async function callAiModel(
       }
     }
 
-    const key = name === 'openrouter' && clientKey ? clientKey : keys[name];
+    const key = keys[name];
     const providerStarted = Date.now();
     const result =
       name === 'gemini'

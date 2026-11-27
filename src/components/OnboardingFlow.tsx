@@ -393,19 +393,30 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   }
 
   return (
-    /* ⚠️ `id="onboarding-flow"` 是給**檢查腳本**用的穩定錨點。
-       以前它靠「第 N 步，共 M 步」偵測引導頁，但 2026-09-30 使用者要求
-       移除進度指示 —— 那行字沒了，偵測就會失效（而且會靜默跳過整個引導頁）。
-       改用 id 之後，文案怎麼改都不影響偵測。 */
-    <div
-      id="onboarding-flow"
-      ref={scrollRef}
-      onScroll={updateScrollHint}
-      className="fixed inset-0 z-[60] bg-slate-100 overflow-y-auto"
-    >
+    /* ⚠️ 外層只是定位容器（給下面的捲動提示當基準），
+       真正在捲的是 `#onboarding-flow` —— 腳本全部靠那個 id 找捲動容器，
+       所以 id 必須留在捲動元素上，不能搬到外層。
+       ⚠️ 手機 `fixed inset-0`、桌機 `absolute`：桌機時本元件被放進
+          380×660 手機框內，`fixed` 會相對整個視窗而不是那個框。 */
+    <div className="fixed inset-0 z-[60] min-[520px]:absolute bg-slate-100 flex flex-col">
+      <div
+        id="onboarding-flow"
+        ref={scrollRef}
+        onScroll={updateScrollHint}
+        className="flex-1 min-h-0 overflow-y-auto"
+      >
       {/* ⚠️ 內距與間距用明確 px：`:root{font-size:20px}` 讓 `p-4`/`gap-4`
-          實際是 20px（不是 16px，Tailwind 的 rem 被放大了 1.25 倍）。 */}
-      <div className="mx-auto w-full max-w-[560px] min-h-screen flex flex-col p-[16px] gap-[16px]">
+          實際是 20px（不是 16px，Tailwind 的 rem 被放大了 1.25 倍）。
+          ⚠️ 用 `min-h-full` 而不是 `min-h-screen`（2026-11-27 修）：
+          `#onboarding-flow` 現在是 `flex-1` 的捲動容器，下方還有
+          「下面還有內容」那一列。若這裡寫 `min-h-screen`（100vh），
+          內容就會比捲動區**高出那一列的高度**（約 44px）→ 每一頁都
+          永遠判定「還有內容」→ 內容短也一直顯示提示。
+          `min-h-full`（＝捲動區的 100%）才會剛好貼齊、內容短就不捲動。
+          ⚠️ 桌機時本元件被放進 380×660 手機框內，同理更不能是 100vh。 */}
+      <div className="mx-auto w-full max-w-[560px] min-h-full flex flex-col p-[16px] gap-[16px]">
+        {/* ⚠️ 不需要預留底部空間給捲動提示：它現在是 `#onboarding-flow`
+            之外的獨立一列（`shrink-0`），自己佔位，不會壓到任何文字。 */}
         {/* ⚠️ 2026-09-30 使用者要求：移除上方的步數與進度條。
             理由：長者在引導頁只想趕快設定完，數字只會增加壓力，
             而且總頁數會依身分變動（長者 9／其他 7），顯示數字反而困惑。 */}
@@ -861,14 +872,26 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
             理由：引導頁最前面已經有語言閘門（而且有「之後可以隨時更改」的說明），
             每一頁底部再重複一次只是噪音。 */}
       </div>
+      {/* ↑ 收掉內容容器 */}
+      </div>
+      {/* ↑ 收掉 `#onboarding-flow`（捲動容器）。提示放在它外面的定位容器裡，
+         才不會被內容捲走、也不會蓋在條文上。 */}
 
       {/* ── 向下捲動提示（2026-10-02）────────────────────────────
           ★ 只在「下面還有內容」時出現，捲到底就自動收起。
-          ★ 刻意用 `fixed` 定位在畫面底部：因為「下一步」按鈕本身
-            也在捲動容器裡，內容溢出時它會落在畫面之外 ——
-            使用者會以為這一頁壞掉了。這個提示告訴他「下面還有東西」。
-          ⚠️ 它必須放在捲動容器 `#onboarding-flow` **裡面**才蓋得住內容，
-             但用 fixed 定位所以不隨捲動移動。 */}
+          ★ 為什麼需要它：因為「下一步」按鈕本身也在捲動容器裡，
+            內容溢出時它會落在畫面之外 —— 使用者會以為這一頁壞掉了。
+
+          ★★ 2026-11-27 改版：從「浮在內容上的圓形按鈕」改成
+             **獨立的底部提示條**（`shrink-0`，在捲動容器之外）。
+             【為什麼要改】
+             ① 桌機時它原本是 `fixed bottom-[20px] left-1/2`，貼的是
+                **視窗**底部而不是 380×660 手機框 → 浮在框外、壓住條文。
+             ② 即使是手機，浮動鈕也會蓋住它底下那 2~3 行字
+                （實測：私隱頁的免責聲明第 3、4 條、intro 頁的「白話說明」）。
+                加再多下內距都救不了，因為它蓋的是**捲動中**的內容。
+             ③ 放進 flex 佈局當固定的一列 → 它自己佔位，永遠不可能壓到文字，
+                也不需要再用 `pb-[96px]` 預留空間。 */}
       {showScrollHint && (
         <button
           type="button"
@@ -880,9 +903,9 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
             el.scrollBy({ top: el.clientHeight * 0.8, behavior: 'smooth' });
           }}
           aria-label={t('onboard.scrollHint')}
-          className="fixed bottom-[20px] left-1/2 -translate-x-1/2 z-[70] flex flex-col items-center gap-[2px] px-[18px] py-[10px] rounded-[16px] bg-blue-900/85 backdrop-blur-[2px] border-2 border-white/70 shadow-2xl cursor-pointer animate-bounce"
+          className="shrink-0 flex items-center justify-center gap-[8px] w-full px-[16px] py-[10px] bg-blue-900/95 text-white border-t-2 border-blue-800 cursor-pointer"
         >
-          <ChevronDown className="w-[34px] h-[34px] text-white" aria-hidden="true" />
+          <ChevronDown className="w-[22px] h-[22px] text-white shrink-0" aria-hidden="true" />
           <span className="text-[16px] font-black text-white whitespace-nowrap">
             {t('onboard.scrollHint')}
           </span>

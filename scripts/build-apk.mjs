@@ -116,15 +116,76 @@ function findJdk21() {
 
 /* ── 1. 找 Android SDK ─────────────────────────────────────────── */
 
-function findAndroidSdk() {
-  const candidates = [
+/**
+ * 這個專案**實際需要的** platform 版本。
+ *
+ * ⚠️ 2026-11-11 修：原本這裡寫死 `platforms/android-34/android.jar`，
+ *    但 `android/variables.gradle:3` 是 `compileSdkVersion = 36` ——
+ *    兩者從來就不一致。結果是：只裝了 android-35 / android-36 的機器
+ *    （gradle 明明跑得動）卻在**第一步就被自己的前置檢查擋下**，
+ *    錯誤訊息還叫你去裝一個 gradle 根本不用的 android-34。
+ *
+ * 現在改成從 `android/variables.gradle` 讀真正的 compileSdkVersion。
+ * 萬一讀不到（檔案被改壞），才退回去掃 SDK 目錄裡版本號最大的 platform。
+ */
+function requiredCompileSdk() {
+  try {
+    const vars = readFileSync(path.join(ANDROID_DIR, 'variables.gradle'), 'utf8');
+    const m = vars.match(/compileSdkVersion\s*=\s*(\d+)/);
+    if (m) return Number(m[1]);
+  } catch {
+    /* 讀不到就往下掃 */
+  }
+  let best = null;
+  for (const root of sdkCandidates()) {
+    let names = [];
+    try {
+      names = readdirSync(path.join(root, 'platforms'));
+    } catch {
+      continue;
+    }
+    for (const n of names) {
+      const v = Number((n.match(/^android-(\d+)$/) ?? [])[1]);
+      if (Number.isFinite(v) && (best === null || v > best)) best = v;
+    }
+  }
+  return best;
+}
+
+/** 所有可能裝了 Android SDK 的位置（依信任度排序）。 */
+function sdkCandidates() {
+  return [
     process.env.ANDROID_HOME,
     process.env.ANDROID_SDK_ROOT,
     'D:\\Android\\Sdk',
     path.join(homedir(), 'AppData', 'Local', 'Android', 'Sdk'),
+    // 這台機器實際裝的位置（winget / Android Studio 預設）
+    path.join(homedir(), 'Android', 'Sdk'),
   ].filter(Boolean);
-  for (const c of candidates) {
-    if (c && existsSync(path.join(c, 'platforms', 'android-34', 'android.jar'))) return c;
+}
+
+/**
+ * 找出一個**真的能建置**的 SDK：指定的 platform 與任一 build-tools 都要在。
+ *
+ * 只檢查 platform 不夠 —— gradle 也會用到 aapt2/zipalign（在 build-tools 裡）。
+ */
+function sdkHasPlatform(sdkRoot, apiLevel) {
+  if (!sdkRoot) return false;
+  const jar = path.join(sdkRoot, 'platforms', `android-${apiLevel}`, 'android.jar');
+  if (!existsSync(jar)) return false;
+  const bt = path.join(sdkRoot, 'build-tools');
+  try {
+    return readdirSync(bt).some((n) => /^\d+\.\d+\.\d+$/.test(n));
+  } catch {
+    return false;
+  }
+}
+
+function findAndroidSdk() {
+  const need = requiredCompileSdk();
+  if (need === null) return null;
+  for (const c of sdkCandidates()) {
+    if (sdkHasPlatform(c, need)) return c;
   }
   return null;
 }
@@ -148,12 +209,15 @@ info(`JDK 21：${JAVA_HOME}`);
 
 const ANDROID_HOME = findAndroidSdk();
 if (!ANDROID_HOME) {
+  const need = requiredCompileSdk();
   die(
-    '找不到 Android SDK（缺 platforms/android-34/android.jar）。',
-    '請用 sdkmanager 安裝 "platforms;android-34" 與 "build-tools;34.0.0"。'
+    `找不到可用的 Android SDK（需要 platforms/android-${need ?? '?'} + 任一 build-tools）。`,
+    '已找過 ANDROID_HOME／ANDROID_SDK_ROOT／D:\\Android\\Sdk／%LOCALAPPDATA%\\Android\\Sdk／~\\Android\\Sdk。\n' +
+      `   需要的 platform 版本是 android/variables.gradle 的 compileSdkVersion = ${need ?? '?'}。\n` +
+      `   用 sdkmanager 安裝：sdkmanager "platforms;android-${need ?? '?'}" "build-tools;${need ?? '?'}.0.0"`
   );
 }
-info(`Android SDK：${ANDROID_HOME}`);
+info(`Android SDK：${ANDROID_HOME}（android-${requiredCompileSdk()}）`);
 
 const nodeExe = process.execPath;
 

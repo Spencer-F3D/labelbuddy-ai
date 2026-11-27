@@ -159,7 +159,7 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
 
   return (
     <div
-      className="fixed inset-0 z-[80] bg-black/70 flex items-start justify-center overflow-y-auto p-[12px]"
+      className="fixed inset-0 min-[520px]:absolute z-[80] bg-black/70 flex items-start justify-center overflow-y-auto p-[12px]"
       role="dialog"
       aria-modal="true"
       aria-label={t('dev.title')}

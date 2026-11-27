@@ -83,7 +83,7 @@ export const CustomConditionDialog: React.FC<CustomConditionDialogProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={t('conditions.customLabel')}
-      className="fixed inset-0 z-[70] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 min-[520px]:absolute z-[70] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
     >
       <div className="bg-white w-full max-w-md rounded-3xl p-5 border-4 border-blue-800 flex flex-col gap-4 max-h-[90%] overflow-y-auto">
         {/* 標題列 */}

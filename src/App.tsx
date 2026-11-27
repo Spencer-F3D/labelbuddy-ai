@@ -2108,10 +2108,37 @@ export default function App() {
   return (
     <>
       {/* ======================================================== */}
-      {/* 首次啟動引導頁：還沒走過就覆蓋整個畫面                    */}
-      {/*   放在最前面，連背景舞台都不渲染 —— 第一次打開的人         */}
-      {/*   不該看到半成品的主介面閃過去。                           */}
+      {/* 最外層版面殼（App Shell）                                  */}
+      {/*   手機（<520px）：滿版單欄，維持原本體驗（零改動）          */}
+      {/*   桌機（≥520px）：真正的桌機版面 —— 左側固定側邊欄 +        */}
+      {/*                   上方標題列 + 可捲動主內容 + 底部操作列    */}
+      {/*                                                            */}
+      {/*   ★ 2026-11-27 使用者要求：移除所有模擬手機外框的容器與樣式，*/}
+      {/*     讓內容以完整的桌機版面呈現。                            */}
+      {/*     原本的 380×660 手機殼（圓角＋10px 深色邊框＋深色舞台）   */}
+      {/*     在寬螢幕上只是把內容擠成一條窄柱，兩側留一大片深色空白，*/}
+      {/*     而且內容還要靠內層 `<main>` 自己捲動 —— 讀起來像在看      */}
+      {/*     手機模擬器，不像一個網站。                              */}
+      {/*                                                            */}
+      {/*   ⚠️ 手機端一個 class 都不能少：`min-h-screen` + `flex-col`   */}
+      {/*     + `pb-28` 的捲動行為、`sticky bottom-0` 的底部列、         */}
+      {/*     `fixed inset-0` 的抽屜/彈窗，全部依賴這層的既有語意。     */}
+      {/*   ⚠️ 桌機改用 grid 而不是 flex-row：需要「標題列橫跨整頁、    */}
+      {/*     側邊欄跨兩列、底部列只在大陸區下方」這種版面，           */}
+      {/*     flex 要達成得再加一層 wrapper → 多一層就多一個            */}
+      {/*     `min-h-0` 沒設好就整頁不捲動的坑。                       */}
       {/* ======================================================== */}
+      <div className="min-h-screen w-full flex flex-col bg-slate-100 text-[20px] text-slate-900 leading-relaxed antialiased relative min-[520px]:grid min-[520px]:h-dvh min-[520px]:min-h-0 min-[520px]:w-full min-[520px]:grid-cols-[240px_minmax(0,1fr)] min-[900px]:grid-cols-[248px_minmax(0,1fr)] min-[1200px]:grid-cols-[304px_minmax(0,1fr)] min-[520px]:grid-rows-[auto_minmax(0,1fr)_auto] min-[520px]:bg-slate-50 min-[520px]:overflow-hidden">
+        {/* ⚠️ 側邊欄三級寬度（196 / 248 / 304）不是裝飾：
+            斷點在 520px，若 520~900 也用 304px，主內容只剩 216px —— 比手機還窄。
+            304px 是「說明文字單行不折」所需的最小寬（實測 276px 時
+            「看過去的把關紀錄」折成兩行、列高 77→100px）。
+            窄螢幕時說明文字隱藏（見選單項的 `min-[900px]:block`），
+            所以 196px 只需容納 40px 圖示 + 4 個字標題。 */}
+      {/* ⚠️ 引導頁在版面殼**裡面**（2026-11-27 修）。
+          原本它放在這個 <div> 之前、與殼同層 —— 於是 `fixed inset-0`
+          相對整個視窗，桌機時引導頁鋪滿全螢幕，主介面卻在手機框裡，
+          兩種視覺完全斷裂。搬進來之後它與主介面共用同一個殼。 */}
       {!onboarded && (
         <OnboardingFlow
           initialProfileId={learnerProfileId}
@@ -2122,24 +2149,6 @@ export default function App() {
         />
       )}
 
-      {/* ======================================================== */}
-      {/* 桌機用的背景舞台：只在 ≥520px 顯示，讓手機框浮起來         */}
-      {/* 手機（<520px）完全不顯示，不影響任何既有版面              */}
-      {/* ======================================================== */}
-      <div
-        aria-hidden="true"
-        className="hidden min-[520px]:block fixed inset-0 -z-10 bg-gradient-to-br from-slate-800 via-slate-900 to-slate-950"
-      />
-
-      {/* ======================================================== */}
-      {/* 最外層手機框                                              */}
-      {/*   手機（<520px）：滿版，維持原本體驗（零改動）             */}
-      {/*   桌機（≥520px）：變成置中的 16:9 直向手機                 */}
-      {/*   ⚠️ 尺寸算法：border-box 下 border 會佔用寬高，          */}
-      {/*      故 380 = 360 內容 + 10×2 邊框、660 = 640 內容 + 邊框 */}
-      {/*   ⚠️ 用明確 px（非 rem），因為 :root 是 20px             */}
-      {/* ======================================================== */}
-      <div className="min-h-screen w-full flex flex-col bg-slate-100 text-[20px] text-slate-900 leading-relaxed antialiased relative min-[520px]:min-h-0 min-[520px]:w-[380px] min-[520px]:h-[660px] min-[520px]:mx-auto min-[520px]:my-[24px] min-[520px]:rounded-[36px] min-[520px]:border-[10px] min-[520px]:border-slate-800 min-[520px]:shadow-2xl min-[520px]:overflow-hidden">
       {/* 隱藏的原生相機 input (拍照直接調用手機鏡頭) */}
       <input
         ref={cameraInputRef}
@@ -2163,15 +2172,19 @@ export default function App() {
       />
 
       {/* ======================================================== */}
-      {/* 模組 1：頂部標題區 */}
+      {/* 模組 1：頂部標題區                                         */}
+      {/*   手機：原樣（漢堡鈕 + 標題 + 模式標籤 + 副標）             */}
+      {/*   桌機：橫跨整頁的頂部橫幅，左側是品牌、右側是模式標籤      */}
+      {/*         ⚠️ 漢堡鈕在桌機隱藏 —— 側邊欄是常駐的，不需要開關    */}
       {/* ======================================================== */}
-      <header className="bg-white border-b-4 border-blue-900 px-[16px] py-[10px] shadow-sm min-[520px]:shrink-0">
-        <div className="flex flex-col items-center justify-center gap-1">
-          <div className="flex flex-wrap items-center justify-between w-full gap-[8px]">
+      <header className="bg-white border-b-4 border-blue-900 px-[16px] py-[10px] shadow-sm min-[520px]:shrink-0 min-[520px]:col-span-2 min-[520px]:row-start-1 min-[520px]:border-b-2 min-[520px]:border-slate-200 min-[520px]:px-[28px] min-[520px]:py-[14px] min-[520px]:shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
+        <div className="flex flex-col items-center justify-center gap-1 min-[520px]:flex-row min-[520px]:items-center min-[520px]:justify-between min-[520px]:gap-[16px]">
+          <div className="flex flex-wrap items-center justify-between w-full gap-[8px] min-[520px]:w-auto min-[520px]:flex-nowrap min-[520px]:justify-start">
           <div className="flex items-center gap-[8px] min-w-0">
-            {/* 漢堡選單鈕（左上角）——現在是唯一的頁面切換入口。
+            {/* 漢堡選單鈕（左上角）—— 手機唯一的頁面切換入口。
                 觸控尺寸 48×48，符合長者的操作需求。
-                aria-expanded 讓螢幕閱讀器知道選單目前是開還是關。 */}
+                aria-expanded 讓螢幕閱讀器知道選單目前是開還是關。
+                ⚠️ 桌機隱藏：側邊欄常駐顯示，這個鈕按了沒有意義。 */}
             <button
               type="button"
               id="btn-open-menu"
@@ -2179,7 +2192,7 @@ export default function App() {
               aria-expanded={isMenuOpen}
               aria-controls="app-drawer"
               onClick={() => setIsMenuOpen((v) => !v)}
-              className="w-[48px] h-[48px] shrink-0 rounded-[12px] bg-blue-900 hover:bg-blue-950 text-white flex items-center justify-center cursor-pointer active:scale-95 transition-all border-[2px] border-blue-950"
+              className="w-[48px] h-[48px] shrink-0 rounded-[12px] bg-blue-900 hover:bg-blue-950 text-white flex items-center justify-center cursor-pointer active:scale-95 transition-all border-[2px] border-blue-950 min-[520px]:hidden"
             >
               {isMenuOpen ? (
                 <CloseIcon className="w-[26px] h-[26px] shrink-0" />
@@ -2253,7 +2266,7 @@ export default function App() {
                  ⚠️ 圓點顏色改為反映**這個模式的隱私行為**：
                     只在本機＝綠、其餘＝藍；雲端模式若連不上則轉灰
                     （保留原本「離線」的訊號，但不再用它決定文字）。 */}
-          <div className="flex items-center gap-[4px] px-[8px] py-[3px] rounded-full bg-slate-100 border border-slate-300 text-[16px] font-extrabold text-slate-700 whitespace-nowrap shrink-0">
+          <div className="flex items-center gap-[4px] px-[8px] py-[3px] rounded-full bg-slate-100 border border-slate-300 text-[16px] font-extrabold text-slate-700 whitespace-nowrap shrink-0 min-[520px]:ml-[12px]">
             <span
               className={`w-[7px] h-[7px] rounded-full shrink-0 ${
                 analysisMode === 'local_only'
@@ -2266,7 +2279,11 @@ export default function App() {
             <span>{t(MODE_CHIP_KEY[analysisMode])}</span>
           </div>
         </div>
-          <p className="text-[16px] font-extrabold text-blue-900 flex items-center justify-center gap-1.5 mt-0.5">
+          {/* 副標：手機置中在標題下方；桌機移到橫幅右側，不再壓在品牌底下。
+              ⚠️ 520~900px 之間**不顯示**：這段寬度扣掉側欄（196px）後橫幅只剩
+                 約 400px，品牌＋模式標籤＋這句 16px 副標三樣一起放會溢出右緣
+                 （實測 600px 寬時整句被切掉）。副標是錦上添花，先讓它消失。 */}
+          <p className="text-[16px] font-extrabold text-blue-900 flex items-center justify-center gap-1.5 mt-0.5 min-[520px]:hidden min-[900px]:flex min-[900px]:mt-0 min-[900px]:justify-end min-[900px]:text-slate-600 min-[900px]:shrink-0">
             <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0" />
             {t('app.tagline')}
           </p>
@@ -2274,35 +2291,42 @@ export default function App() {
       </header>
 
       {/* ======================================================== */}
-      {/* 側邊選單（Drawer）                                        */}
+      {/* 側邊選單（Drawer）／桌機常駐側邊欄                         */}
       {/* 2026-09-28 起取代原本的底部 4 格導航列                     */}
       {/* ======================================================== */}
-      {/* ⚠️ 外層用 `fixed inset-0 min-[520px]:absolute`：
-             手機是全螢幕，桌面版是 380×660 的手機框，兩種都要正確定位。
-             （沿用本檔其他彈窗的既有寫法，見 showMigrationPrompt 的註解） */}
+      {/* ⚠️ 同一個 DOM 兼任兩種角色：
+             手機（<520px）＝覆蓋全螢幕的滑出抽屜（fixed inset-0 + 遮罩）
+             桌機（≥520px）＝grid 第一欄的常駐側邊欄（static，無遮罩）
+             只靠 `min-[520px]:` 變體切換，不另寫一份選單 ——
+             兩份的話 `#menu-item-*` 會撞 id，4 支自動化腳本會點到錯的節點。
+           ⚠️ 收起時仍要 `pointer-events-none`，但桌機側邊欄是常駐的，
+             必須用 `min-[520px]:pointer-events-auto` 蓋回來
+             （Tailwind 的響應式變體一定排在基礎工具類之後，蓋得掉）。 */}
       <div
-        className={`fixed inset-0 z-[70] min-[520px]:absolute ${
-          isMenuOpen ? '' : 'pointer-events-none'
+        className={`fixed inset-0 z-[70] min-[520px]:static min-[520px]:inset-auto min-[520px]:z-auto min-[520px]:col-start-1 min-[520px]:row-start-2 min-[520px]:row-span-2 min-[520px]:min-h-0 ${
+          isMenuOpen ? '' : 'pointer-events-none min-[520px]:pointer-events-auto'
         }`}
         aria-hidden={!isMenuOpen}
       >
-        {/* 遮罩：點一下關閉選單 */}
+        {/* 遮罩：點一下關閉選單（桌機不需要，側邊欄常駐） */}
         <div
-          className={`absolute inset-0 bg-black/60 transition-opacity duration-300 ${
+          className={`absolute inset-0 bg-black/60 transition-opacity duration-300 min-[520px]:hidden ${
             isMenuOpen ? 'opacity-100' : 'opacity-0'
           }`}
           onClick={() => setIsMenuOpen(false)}
         />
 
-        {/* 選單面板：從左側滑出 */}
+        {/* 選單面板：手機從左側滑出；桌機固定成側邊欄 */}
         <nav
           id="app-drawer"
           aria-label={t('app.openMenu')}
-          className={`absolute inset-y-0 left-0 w-[80%] max-w-[300px] bg-white shadow-2xl flex flex-col transition-transform duration-300 ease-out ${
+          className={`absolute inset-y-0 left-0 w-[80%] max-w-[300px] bg-white shadow-2xl flex flex-col transition-transform duration-300 ease-out min-[520px]:static min-[520px]:inset-auto min-[520px]:w-full min-[520px]:max-w-none min-[520px]:h-full min-[520px]:translate-x-0 min-[520px]:shadow-none min-[520px]:border-r min-[520px]:border-slate-200 ${
             isMenuOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
         >
-          <div className="bg-blue-900 text-white px-[16px] py-[14px] flex items-center gap-[10px] shrink-0">
+          {/* 手機：深藍品牌標頭。桌機隱藏 —— 上方橫幅已經有同一個品牌，
+              側邊欄再放一次是重複，也浪費第一屏的垂直空間。 */}
+          <div className="bg-blue-900 text-white px-[16px] py-[14px] flex items-center gap-[10px] shrink-0 min-[520px]:hidden">
             <Sparkles className="w-[26px] h-[26px] shrink-0" />
             <div className="min-w-0">
               <p className="text-[19px] font-black leading-tight">LabelBuddy AI</p>
@@ -2311,7 +2335,7 @@ export default function App() {
               </p>
             </div>          </div>
 
-          <div className="flex-1 overflow-y-auto p-[10px] flex flex-col gap-[8px]">
+          <div className="flex-1 overflow-y-auto p-[10px] flex flex-col gap-[8px] min-[520px]:p-[16px] min-[520px]:gap-[6px]">
             {MENU_ITEMS.filter(
               /**
                * ★ 2026-10-02：健身專區只在身分＝健身人士時出現。
@@ -2364,7 +2388,7 @@ export default function App() {
                     setActiveTab(tab);
                     setIsMenuOpen(false);
                   }}
-                  className={`w-full min-h-[64px] px-[14px] py-[10px] rounded-[14px] flex items-center gap-[12px] text-left cursor-pointer transition-all active:scale-95 border-[2px] ${
+                  className={`w-full min-h-[64px] px-[14px] py-[10px] rounded-[14px] flex items-center gap-[12px] text-left cursor-pointer transition-all active:scale-95 border-[2px] min-[520px]:min-h-[52px] min-[520px]:px-[10px] min-[520px]:py-[8px] min-[520px]:gap-[10px] min-[900px]:min-h-[64px] min-[900px]:px-[14px] min-[900px]:py-[10px] min-[900px]:gap-[12px] ${
                     isActive
                       ? 'bg-blue-900 text-white border-blue-950 shadow-md'
                       : 'bg-slate-50 hover:bg-slate-100 text-slate-900 border-slate-300'
@@ -2372,18 +2396,22 @@ export default function App() {
                 >
                   {/* 圖示底色圓：用形狀輔助辨識，不讓顏色單獨承載資訊 */}
                   <span
-                    className={`w-[40px] h-[40px] shrink-0 rounded-full flex items-center justify-center ${
+                    className={`w-[40px] h-[40px] shrink-0 rounded-full flex items-center justify-center min-[520px]:w-[36px] min-[520px]:h-[36px] min-[900px]:w-[40px] min-[900px]:h-[40px] ${
                       isActive ? 'bg-blue-800' : 'bg-white border border-slate-300'
                     }`}
                   >
-                    <Icon className="w-[24px] h-[24px] shrink-0" />
+                    <Icon className="w-[24px] h-[24px] shrink-0 min-[520px]:w-[22px] min-[520px]:h-[22px] min-[900px]:w-[24px] min-[900px]:h-[24px]" />
                   </span>
                   <span className="min-w-0">
                     <span className="block text-[19px] font-black leading-tight">
                       {t(labelKey)}
                     </span>
+                    {/* 說明行：只在側邊欄夠寬（≥1200px，此時側欄 304px）才顯示。
+                        ⚠️ 900~1199px 時側欄只有 248px，實測「看過去的把關紀錄」會折成兩行、
+                           列高 77→100px，整排高度不一致。所以 900 這一級也一併隱藏。
+                        ⚠️ 用 `hidden` 而非縮字級 —— 全專案 16px 是地板（見 src/theme.ts）。 */}
                     <span
-                      className={`block text-[16px] font-bold leading-tight ${
+                      className={`hidden min-[1200px]:block text-[16px] font-bold leading-tight ${
                         isActive ? 'text-blue-200' : 'text-slate-600'
                       }`}
                     >
@@ -2395,7 +2423,9 @@ export default function App() {
             })}
           </div>
 
-          <div className="p-[10px] border-t-2 border-slate-200 shrink-0">
+          {/* 關閉鈕：手機才有意義（抽屜要靠它關）。
+              桌機側邊欄是常駐的，留著只會佔掉第一屏高度。 */}
+          <div className="p-[10px] border-t-2 border-slate-200 shrink-0 min-[520px]:hidden">
             <button
               type="button"
               id="btn-close-menu"
@@ -2413,7 +2443,15 @@ export default function App() {
       {/* ======================================================== */}
       {/* 主內容區：單欄垂直滾動 (flex-col)，依側邊選單切換          */}
       {/* ======================================================== */}
-      <main className="flex-1 flex flex-col p-4 space-y-5 pb-28 min-h-0 min-[520px]:overflow-y-auto min-[520px]:pb-4">
+      {/* ======================================================== */}
+      {/* 主內容區：手機單欄垂直滾動；桌機是 grid 第二列第二欄        */}
+      {/*   ⚠️ 桌機一定要 `min-h-0` + `overflow-y-auto`：grid 子項    */}
+      {/*      預設 `min-height:auto`，內容一長就把整頁撐高，         */}
+      {/*      捲動條跑到瀏覽器而不是這裡，底部操作列也會被推出去。   */}
+      {/*   ⚠️ 桌機限寬 900px 置中：寬螢幕下一行 160 個字很難讀，    */}
+      {/*      這是排版可讀性（measure）而不是美觀問題。              */}
+      {/* ======================================================== */}
+      <main className="flex-1 flex flex-col p-4 space-y-5 pb-28 min-h-0 min-[520px]:col-start-2 min-[520px]:row-start-2 min-[520px]:mx-auto min-[520px]:w-full min-[520px]:max-w-[900px] min-[520px]:overflow-y-auto min-[520px]:space-y-[20px] min-[520px]:px-[20px] min-[520px]:py-[20px] min-[520px]:pb-[24px] min-[900px]:space-y-[24px] min-[900px]:px-[32px] min-[900px]:py-[28px] min-[900px]:pb-[28px] min-[1440px]:max-w-[1120px] min-[1440px]:px-[40px]">
         {/* ======================================================== */}
         {/* 頁面 0：主頁（HOME TAB）                                   */}
         {/* ======================================================== */}
@@ -2423,9 +2461,13 @@ export default function App() {
               3. 摘要素數字要能點，點下去就跳到對應頁面（減少長者找路徑的負擔）
               4. 刻意不放隱私區塊：使用者要求，且健康設定頁已有完整說明 */}
         {activeTab === 'home' && (
-          <>
+          /* 2026-11-27：桌機改成兩欄（左：問候＋大拍照鈕／右：我的把關）。
+             手機維持單欄堆疊，`gap` 與原本 `main` 的 `space-y-5` 同值，
+             所以手機端視覺完全不變。 */
+          <div className="flex flex-col gap-[20px] min-[900px]:grid min-[900px]:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] min-[900px]:gap-[24px] min-[900px]:items-start">
+            <div className="flex flex-col gap-[20px] min-[520px]:gap-[24px]">
             {/* 問候語 */}
-            <section className="bg-white rounded-[16px] border-[3px] border-blue-900 p-[20px] flex flex-col gap-[6px] shadow-sm">
+            <section className="bg-white rounded-[16px] border-[3px] border-blue-900 p-[20px] flex flex-col gap-[6px] shadow-sm min-[520px]:rounded-[18px] min-[520px]:border-[1.5px] min-[520px]:border-slate-200 min-[520px]:p-[24px] min-[520px]:gap-[8px] min-[520px]:shadow-[0_1px_2px_rgba(15,23,42,0.04),0_12px_28px_-20px_rgba(15,23,42,0.35)]">
               <h2 className="text-[20px] font-black text-slate-950 leading-tight">
                 {t('home.greeting')}
               </h2>
@@ -2439,9 +2481,9 @@ export default function App() {
               type="button"
               id="btn-home-camera"
               onClick={handleTriggerCamera}
-              className="w-full min-h-[120px] rounded-[16px] bg-blue-900 hover:bg-blue-950 text-white flex flex-col items-center justify-center gap-[6px] cursor-pointer active:scale-95 transition-all border-[3px] border-blue-950 shadow-md"
+              className="w-full min-h-[120px] rounded-[16px] bg-blue-900 hover:bg-blue-950 text-white flex flex-col items-center justify-center gap-[6px] cursor-pointer active:scale-95 transition-all border-[3px] border-blue-950 shadow-md min-[520px]:min-h-[196px] min-[520px]:rounded-[18px] min-[520px]:border-[1.5px] min-[520px]:border-blue-950 min-[520px]:gap-[10px] min-[520px]:shadow-[0_18px_36px_-24px_rgba(30,58,138,0.9)]"
             >
-              <Camera className="w-[44px] h-[44px] shrink-0" />
+              <Camera className="w-[44px] h-[44px] shrink-0 min-[520px]:w-[56px] min-[520px]:h-[56px]" />
               <span className="text-[20px] font-black leading-tight">
                 {t('home.cameraButton')}
               </span>
@@ -2450,8 +2492,12 @@ export default function App() {
               </span>
             </button>
 
+            {/* 2026-11-27：手機時這張卡片接在下方（單欄），
+                桌機時它移到右欄 —— 見上方外層 grid 的說明。 */}
+            </div>
+
             {/* 我的把關：兩個數字都可點，直接跳到對應頁面 */}
-            <section className="bg-white rounded-[16px] border-[3px] border-slate-300 p-[16px] flex flex-col gap-[12px] shadow-sm">
+            <section className="bg-white rounded-[16px] border-[3px] border-slate-300 p-[16px] flex flex-col gap-[12px] shadow-sm min-[520px]:rounded-[18px] min-[520px]:border-[1.5px] min-[520px]:border-slate-200 min-[520px]:p-[24px] min-[520px]:gap-[16px] min-[520px]:shadow-[0_1px_2px_rgba(15,23,42,0.04),0_12px_28px_-20px_rgba(15,23,42,0.35)]">
               <h3 className="text-[19px] font-black text-slate-950 leading-tight">
                 {t('home.summaryTitle')}
               </h3>
@@ -2514,7 +2560,7 @@ export default function App() {
                 <ArrowRight className="w-[24px] h-[24px] text-slate-500 shrink-0" />
               </button>
             </section>
-          </>
+          </div>
         )}
 
         {/* ======================================================== */}
@@ -2529,7 +2575,7 @@ export default function App() {
             {errorMessage && (
               <section
                 role="alert"
-                className="w-full bg-[#FCEBEB] border-[3px] border-[#A32D2D] rounded-[16px] p-[20px] shadow-lg flex flex-col gap-[16px]"
+                className="w-full bg-[#FCEBEB] border-[3px] border-[#A32D2D] rounded-[16px] p-[20px] shadow-lg flex flex-col gap-[16px] min-[520px]:rounded-[18px] min-[520px]:border-[1.5px] min-[520px]:border-[#A32D2D] min-[520px]:p-[24px] min-[520px]:shadow-[0_1px_2px_rgba(15,23,42,0.04),0_12px_28px_-20px_rgba(163,45,45,0.5)]"
               >
                 <div className="flex flex-col items-center justify-center gap-[8px] text-center">
                   <span
@@ -2634,7 +2680,11 @@ export default function App() {
 
             {/* 尚未拍照：顯示拍照指引、當前把關指標與快速體驗測試 */}
             {!analysisResult && !errorMessage && (
-              <div className="flex flex-col space-y-[16px]">
+              /* 2026-11-27 桌機：改成兩欄（左：拍照主行動／右：範例說明），
+                 身分列與示範區跨滿兩欄。手機仍是單欄 `space-y-[16px]`。
+                 ★ 用 grid 明確指定 col/row 起點，而不是重排 DOM ——
+                   手機端的元素順序（身分 → 拍照 → 範例 → 示範）必須原封不動。 */
+              <div className="flex flex-col space-y-[16px] min-[900px]:grid min-[900px]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] min-[900px]:gap-[20px] min-[900px]:items-start min-[900px]:space-y-0">
                 {/* ══════════════════════════════════════════════════════
                     區塊 1：身分（壓縮成一行 56px，只顯示「現在用誰的標準」）
                     ══════════════════════════════════════════════════════ */}
@@ -2645,7 +2695,7 @@ export default function App() {
                     stopSpeech();
                     setActiveTab('conditions');
                   }}
-                  className="w-full min-h-[56px] text-left rounded-[16px] bg-white border-[1.5px] border-slate-300 hover:border-[#185FA5] px-[16px] py-[10px] flex items-center justify-between gap-[12px] cursor-pointer active:scale-[0.98] transition-all shadow-sm"
+                  className="w-full min-h-[56px] text-left rounded-[16px] bg-white border-[1.5px] border-slate-300 hover:border-[#185FA5] px-[16px] py-[10px] flex items-center justify-between gap-[12px] cursor-pointer active:scale-[0.98] transition-all shadow-sm min-[900px]:col-span-2 min-[900px]:row-start-1"
                 >
                   <div className="flex items-center gap-[10px] min-w-0">
                     {/* emoji 圖示：用 width/height 明確控制，不用 text-[Npx]
@@ -2670,7 +2720,7 @@ export default function App() {
                     （原本的「把關項目」與「生理指標」兩塊合併進來，
                       首頁從 6 塊降到 3 塊，長者只需要看一件事）
                     ══════════════════════════════════════════════════════ */}
-                <section className="bg-white rounded-[16px] border-[3px] border-[#185FA5] shadow-md p-[20px] text-center flex flex-col items-center gap-[12px]">
+                <section className="bg-white rounded-[16px] border-[3px] border-[#185FA5] shadow-md p-[20px] text-center flex flex-col items-center gap-[12px] min-[520px]:rounded-[18px] min-[520px]:border-[1.5px] min-[520px]:border-[#185FA5] min-[520px]:p-[24px] min-[520px]:gap-[14px] min-[520px]:shadow-[0_1px_2px_rgba(15,23,42,0.04),0_12px_28px_-20px_rgba(24,95,165,0.45)] min-[900px]:col-start-1 min-[900px]:row-start-2">
                   <div className="w-[88px] h-[88px] rounded-full bg-[#185FA5] text-white flex items-center justify-center shadow-md">
                     <Camera className="w-[48px] h-[48px]" />
                   </div>
@@ -2724,7 +2774,7 @@ export default function App() {
                       → 與其一直改引擎參數，不如**讓使用者知道要拍哪一塊**。
                         一張圖勝過三行說明，而且這對三種分析模式都有幫助。
                     ══════════════════════════════════════════════════════ */}
-                <section className="bg-white rounded-[16px] border-[2px] border-[#3B6D11] p-[16px] flex flex-col gap-[12px]">
+                <section className="bg-white rounded-[16px] border-[2px] border-[#3B6D11] p-[16px] flex flex-col gap-[12px] min-[520px]:rounded-[18px] min-[520px]:p-[24px] min-[520px]:gap-[14px] min-[520px]:shadow-[0_1px_2px_rgba(15,23,42,0.04),0_12px_28px_-20px_rgba(59,109,17,0.45)] min-[900px]:col-start-2 min-[900px]:row-start-2">
                   <h3 className="text-[19px] font-black text-slate-900 leading-snug">
                     {t('scan.exampleTitle')}
                   </h3>
@@ -2732,7 +2782,9 @@ export default function App() {
                     {t('scan.exampleBody')}
                   </p>
 
-                  <div className="flex items-start gap-[12px]">
+                  {/* 桌機右欄較窄：圖與清單改成上下排，否則 16px 字被擠成
+                      每行 12 字、三步驟各自折成 4 行（實測難讀）。 */}
+                  <div className="flex items-start gap-[12px] min-[900px]:flex-col min-[900px]:gap-[14px]">
                     {/* 範例圖：用與示範標籤同一套繪圖程式產生，
                         所以「範例長什麼樣」與「按下去會分析什麼」永遠一致 ——
                         不會出現「範例是 A 圖、跑出來是 B 結果」這種矛盾。 */}
@@ -2740,7 +2792,7 @@ export default function App() {
                       <img
                         src={exampleLabelImage}
                         alt={t('scan.exampleAlt')}
-                        className="w-[112px] h-[112px] shrink-0 object-cover rounded-xl border-2 border-slate-300 bg-white"
+                        className="w-[112px] h-[112px] shrink-0 object-cover rounded-xl border-2 border-slate-300 bg-white min-[900px]:w-full min-[900px]:h-[132px] min-[900px]:object-contain"
                       />
                     )}
                     <ol className="flex-1 min-w-0 flex flex-col gap-[6px]">
@@ -2777,7 +2829,7 @@ export default function App() {
                     這些是開發／示範用的入口，對長者是干擾，
                     因此藏進折疊區，需要的人仍找得到。
                     ══════════════════════════════════════════════════════ */}
-                <details className="group">
+                <details className="group min-[900px]:col-span-2 min-[900px]:row-start-3">
                   <summary
                     className={`${CARD_BASE} w-full min-h-[56px] px-[16px] py-[10px] flex items-center justify-between gap-[12px] cursor-pointer list-none [&::-webkit-details-marker]:hidden active:scale-[0.99] transition-all`}
                   >
@@ -4178,9 +4230,14 @@ export default function App() {
       )}
 
       {/* ======================================================== */}
-      {/* 固定在螢幕底部的主要操作按鈕（觸控高度 ≥ 72px，符合無障礙規範） */}
+      {/* 底部主要操作列（觸控高度 ≥ 72px，符合無障礙規範）           */}
+      {/*   手機：`sticky bottom-0` 貼在視窗底部（原行為，不要動）    */}
+      {/*   桌機：grid 第三列、只在主內容欄下方，跟著版面而不浮動     */}
       {/* ======================================================== */}
-      <footer className="sticky bottom-0 left-0 right-0 z-30 w-full p-[8px] bg-white/95 backdrop-blur-md border-t-4 border-blue-900 shadow-[0_-8px_25px_rgba(0,0,0,0.2)] min-[520px]:shrink-0">
+      <footer className="sticky bottom-0 left-0 right-0 z-30 w-full p-[8px] bg-white/95 backdrop-blur-md border-t-4 border-blue-900 shadow-[0_-8px_25px_rgba(0,0,0,0.2)] min-[520px]:static min-[520px]:col-start-2 min-[520px]:row-start-3 min-[520px]:shrink-0 min-[520px]:border-t-2 min-[520px]:border-slate-200 min-[520px]:bg-white min-[520px]:px-[32px] min-[520px]:py-[14px] min-[520px]:shadow-[0_-1px_3px_rgba(15,23,42,0.06)]">
+        {/* 桌機把操作列置中對齊主內容（主內容限寬 900px），
+            否則 1440 寬螢幕下按鈕會貼在左邊、與上面的卡片對不齊。 */}
+        <div className="min-[520px]:mx-auto min-[520px]:w-full min-[520px]:max-w-[900px] min-[1440px]:max-w-[1120px]">
         {activeTab === 'home' ? (
           /* 主頁的主要動作與頁面中央的大按鈕一致，讓長者不用思考「該按哪一個」。
              2026-09-30 加入相簿入口，與拍照頁一致（見下方 scan 分支的說明）。 */
@@ -4298,6 +4355,7 @@ export default function App() {
             <span>📸 {t('footer.historyScan')}</span>
           </button>
         )}
+        </div>
       </footer>
       </div>
 

@@ -64,7 +64,9 @@ export function SettingsSection({
   return (
     <section
       id={id}
-      className="bg-white rounded-3xl border-4 border-blue-900 shadow-md overflow-hidden"
+      /* 2026-11-27：桌機柔化 —— 手機保留原本的粗藍邊（長者辨識靠粗邊框），
+         寬螢幕上 6 張 `border-4` 深藍卡片疊起來太吵，改細邊 + 柔和陰影。 */
+      className="bg-white rounded-3xl border-4 border-blue-900 shadow-md overflow-hidden min-[520px]:rounded-[18px] min-[520px]:border-[1.5px] min-[520px]:border-slate-200 min-[520px]:shadow-[0_1px_2px_rgba(15,23,42,0.04),0_12px_28px_-20px_rgba(15,23,42,0.35)]"
     >
       <button
         type="button"

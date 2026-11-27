@@ -996,7 +996,12 @@ const en: Record<TranslationKey, string> = {
   'scan.tip3': 'Move somewhere with a better signal and try again',
   'scan.aimLabel': 'Point at the nutrition table on the back',
   'scan.tapButton': 'Tap "📸 Photo a label" below',
-  'scan.checking': 'Checking for:',
+  /* ⚠️ 值尾一定要留一個空格。這個鍵在 App.tsx:2695 是緊接 `<strong>` 的
+       把關項目名稱輸出的（中間只有 JSX 換行，不會產生空白），
+       少了這個空格畫面上就會變成「Checking for:No specific conditions」。
+       實例：LabelBuddyAI_Competition_Documents_2026_Revised\AppScan_EN.png。
+       中文用全形冒號「：」自帶字距，所以 zh-TW 那條不需要尾空格。 */
+  'scan.checking': 'Checking for: ',
   'scan.switchProfile': 'Change ➔',
   /* ── Nutrition label example (2026-10-03) ── */
   /* ── Cloud fallback when on-device reading fails (2026-10-03) ── */
@@ -1494,9 +1499,15 @@ const en: Record<TranslationKey, string> = {
   'history.modalTitle': 'Export health summary',
   'history.modalSubtitle':
     'Your measurements and weekly food report are ready to copy and share',
-  'history.modalTip1': 'Tap the big button below to',
+  /* ⚠️ modalTip1 / modalTip2 的值尾一定要留一個空格 ——
+     它们在 DietHealthHistory.tsx:730-734 是**隔着一段 <strong> 拼接**的：
+       {t('history.modalTip1')}<strong>{…}</strong>{t('history.modalTip2')}<strong>…
+     JSX 換行不產生空白，少了尾空格畫面就會變成
+       「Tap the big button below tocopy everything in one tap」
+     中文版（translations.ts:734/736）不需要，因為「即可」與「，或」本身就有字距。 */
+  'history.modalTip1': 'Tap the big button below to ',
   'history.modalTipStrong1': 'copy everything in one tap',
-  'history.modalTip2': ', or press and hold the text box below to',
+  'history.modalTip2': ', or press and hold the text box below to ',
   'history.modalTipStrong2': 'select and copy',
   'history.modalTip3':
     ', then paste it into LINE, WhatsApp or any chat app to share with your family.',

@@ -1,405 +1,447 @@
-# LabelBuddy AI — 銀髮安心食守護者
+# LabelBuddy AI（營養放大鏡）
 
-專為 60 歲以上長者設計的超市食品成分智能放大鏡與健康評估助手。
+拍下一張超市食品標籤，馬上知道「能不能買」。專為長者與需要飲食把關的人設計：紅黃綠一眼看懂、白話說明、全程語音朗讀，另有飲食紀錄、食育學堂與健康問答。
 
-長者拍下食品包裝背後的成分與營養標示，系統以「紅／黃／綠」三色直覺交通燈給出結論，
-並用長者聽得懂的大白話（含語音朗讀）說明這包食品能不能買、為什麼。
+> 本 README 於 2026-11-27 全面重寫，以**原始碼實測**為準（行號、檔案數、腳本清單都逐一核對過），取代先前與程式脫節的舊版。
 
 ---
 
-## 技術架構
+## 目錄
 
-| 層 | 技術 |
-| --- | --- |
-| 前端 | React 19 + TypeScript + Vite 8 |
-| 樣式 | Tailwind CSS 4（透過 `@tailwindcss/vite`，無 `tailwind.config`） |
-| 圖示 | lucide-react |
-| 後端 | Express 4（同時掛載 Vite 中介軟體，單一埠同時服務前後端） |
-| AI | 雙供應商輪替：Google Gemini + OpenRouter（免費視覺模型） |
-| 語音 | 瀏覽器原生 Web Speech API（`src/utils/tts.ts`） |
+1. [這是什麼](#1-這是什麼)
+2. [技術棧](#2-技術棧)
+3. [系統架構與資料流](#3-系統架構與資料流)
+4. [三種分析模式與隱私架構](#4-三種分析模式與隱私架構)
+5. [環境變數](#5-環境變數)
+6. [本地啟動](#6-本地啟動)
+7. [npm 指令總表](#7-npm-指令總表)
+8. [API 端點（9 條，全部有人呼叫）](#8-api-端點)
+9. [專案結構](#9-專案結構)
+10. [AI 供應商輪替與模型鏈](#10-ai-供應商輪替與模型鏈)
+11. [部署與三管道一致性](#11-部署與三管道一致性)
+12. [APK 打包](#12-apk-打包)
+13. [桌面（電腦瀏覽器）版面](#13-桌面版面)
+14. [改動前必讀的不變式](#14-改動前必讀的不變式)
+15. [驗證體系](#15-驗證體系)
+16. [已知限制與未完成事項](#16-已知限制與未完成事項)
+17. [授權](#17-授權)
 
-前端不持有任何 API 金鑰。所有 AI 呼叫一律經由後端代理（`server.ts`）轉發。
-後端使用 Node 內建的 `fetch`，未依賴任何廠商 SDK。
+---
 
-### 為什麼要雙供應商
+## 1. 這是什麼
 
-兩家都有免費額度，但都有上限：
+一個**前端極重、後端極薄、無資料庫**的健康把關工具：
 
-| 供應商 | 免費額度 | 從中國澳門可用 |
+- **手機優先**：UI 以 360×640 長者機為第一目標（`data-density` 三級字級、72px 觸控目標、語音朗讀）。
+- **桌機也有完整版面**：≥520px 自動切換為「左側常駐側邊欄 + 頂部橫幅 + 置中內容 + 底部操作列」的桌面 grid（見 [§13](#13-桌面版面)），不再是模擬手機框。
+- **可完全離線**：選「只在本機」模式時 App **零網路請求**，飛航模式可用；APK 把整個 `dist/` 打進安裝包，介面不依賴網站。
+- **隱私承諾可驗證**：照片是否離開裝置由使用者選的模式決定，回應帶 `data_handling: 'cloud' | 'local_only'` 欄位由後端如實回報；`allowBackup=false` 防止 Android 雲端備份把病史紀錄帶走。
+
+七個分頁：主頁（home）、拍照看標籤（scan）、飲食紀錄（history）、食育學堂（classroom）、健康問答（qa）、健康設定（conditions）、健身專區（fitness，僅健身身分顯示）。
+
+八種學習者身分（`src/data/learnerProfiles.ts`，預設 `senior`）：兒童 child、青少年 teen、學生 student、青年 young、健身人士 fitness、孕婦 pregnant、中年 middle、長者 senior。
+
+25 項健康設定（`src/data/conditions.ts`）：8 大分類節點（全部/心血管/代謝/器官/消化/過敏/其他）+ 18 項病症與過敏原（高血壓、糖尿病、高血脂、痛風、腎臟病、心血管疾病、胃食道逆流、骨質疏鬆、脂肪肝、心衰竭、缺鐵性貧血、便祕、失眠、偏頭痛、花生過敏、海鮮過敏、乳糖不耐、麩質敏感）。
+
+---
+
+## 2. 技術棧
+
+| 層 | 技術 | 版本（package.json 實測） |
 | --- | --- | --- |
-| Google Gemini | 5 次/分、1500 次/日 | ❌ 官方支援區域不含中國澳門 |
-| OpenRouter | 約 50 次/日（未儲值帳號） | ✅ |
+| 前端 | React | 19.0.1 |
+| 建置 | Vite | 8.3.0 |
+| 語言 | TypeScript | 7.0.2（`npm run lint` = `tsc --noEmit`，全綠是發布前提） |
+| 樣式 | Tailwind CSS 4（`@tailwindcss/vite`，**沒有** tailwind.config，主題全靠 `src/theme.ts` + 任意值 class） | 4.x |
+| 圖示 | lucide-react | 0.546 |
+| OCR | tesseract.js（**在瀏覽器**跑，`src/ocr/ocrBrowser.ts` 456 行） | 7 |
+| 行動殼 | Capacitor | 8.5.2（+ `@capacitor-community/text-to-speech` 8.0.2） |
+| 本機伺服器 | Express | 4.21.2（`server.ts` 153 行薄轉接層） |
+| 雲端部署 | Cloudflare Workers + wrangler | 4.142 |
+| Node | 本機實測 v26.13.1（README 舊版寫 Node 22+，22 以上皆可跑） | — |
+| APK 工具鏈 | JDK 21 + Android SDK（`compileSdkVersion 36`，見 `android/variables.gradle`） | — |
 
-**Gemini 的區域限制實測結果**（兩把不同的金鑰都一樣）：
-
-```
-GET  /v1beta/models                      → 400 FAILED_PRECONDITION: User location is not supported for the API use.
-POST /v1beta/models/...:generateContent  → 400 FAILED_PRECONDITION: User location is not supported for the API use.
-對照：故意用無效金鑰                     → 400 API_KEY_INVALID
-```
-
-無效金鑰的對照組證明網路與 SDK 都正常，問題純粹在區域。這是服務層級的限制，
-**不是金鑰問題，改任何程式碼都無法解決**。
-
-#### 換金鑰、換帳號都沒用
-
-有人會直覺想「多申請幾個帳號就好了」。實測四種請求來判斷區域檢查的發生時機：
-
-| 請求 | 回應 |
-| --- | --- |
-| 完全不帶金鑰 | `403 PERMISSION_DENIED: Method doesn't allow unregistered callers` |
-| 帶無效金鑰 | `400 API_KEY_INVALID` |
-| 帶有效金鑰 | `400 FAILED_PRECONDITION: User location is not supported for the API use.` |
-
-順序是「**身分檢查 → 金鑰有效性 → 區域檢查**」。注意未帶金鑰時**不會**出現區域錯誤，
-代表區域不是 pre-auth 的網路層阻擋，而是在金鑰被接受之後、依**呼叫來源的位置**判定。
-
-**只要還是從同一個地方呼叫，換幾個 Google 帳號結果都一樣。** 兩把不同金鑰得到
-完全相同的錯誤，也印證了這點。
-
-真正能改變結果的只有「呼叫來源的位置」：把後端部署到支援區域（台灣／新加坡／日本），
-或改用無區域限制的供應商（本專案目前的 OpenRouter 方案）。
-以 VPN 或謊報帳號地區繞過屬服務條款問題，不建議。
-
-程式仍保留 Gemini 的完整介接：啟動時會嘗試一次，偵測到區域錯誤後自動冷卻 6 小時跳過，
-不會每次掃描都浪費一次往返。若日後環境改變（例如後端部署到支援區域），把金鑰填好即可自動啟用。
-
-### 輪替演算法
-
-`orderedProviders()` 依「**今日使用率**」排序，使用率低者優先：
-
-```
-使用率 = 今日已用次數 / 該家每日上限
-```
-
-例如 Gemini 用了 1/1500、OpenRouter 用了 1/50，下一輪會優先選 Gemini，
-讓兩邊額度平均消耗，而不是先把一家用完。
-
-健康狀態會即時追蹤：
-
-- 一般失敗：連續 2 次才進入冷卻 10 分鐘
-- **永久性錯誤**（如區域封鎖）：立即冷卻 6 小時
-- 冷卻中的供應商會被跳過，不影響另一家運作
-
-### 回應快取（省額度最有效的手段）
-
-同一張圖片 + 同一組慢性病，在 TTL（預設 24 小時）內直接回傳上次結果，
-**完全不呼叫 API**。長者常會重複掃描同一件商品，這能省下可觀的額度。
-
-快取以圖片的 SHA-256 加上排序後的慢性病清單為鍵。實測第二次掃描同一張圖：
-**5065ms → 7ms**，`cached: true`，API 用量不變。
-
-TTL 可用 `AI_CACHE_TTL_MS` 調整，快取上限 200 筆（FIFO 淘汰）。
-
-### 免費額度的真相：多開金鑰沒有用
-
-OpenRouter 官方文件明確寫道：
-
-> Making additional accounts or API keys will not affect your rate limits,
-> as we govern capacity globally.
-
-**額度是「全域治理」的，不是 per-key。** 所以：
-
-- 同一個帳號底下多建幾把金鑰 → 上限不變
-- 多開幾個帳號 → 官方說也不會提高（而且是服務條款問題）
-
-**實際額度分級**（由「累計購買點數」決定，與 `is_free_tier` 無關）：
-
-| 累計購買點數 | 每分鐘 | 每日 |
-| --- | --- | --- |
-| 未購買 | 20 次 | **50 次** |
-| ≥ 10 點數 | 20 次 | **1000 次** |
-
-`GET /api/v1/key` 的 `free_model_daily_requests` 欄位會回報真實用量：
-
-```json
-"free_model_daily_requests": { "used": 35, "limit": 50, "remaining": 15 }
-```
-
-`limit_reset` 為 `daily`，**每日重置**。
-
-**唯一能合法提高上限的方法**：一次性購買 ≥ 10 點數（累計，非每月），
-每日上限即由 50 提升到 1000（20 倍）。免費模型本身仍是 $0/次，
-買點數只是提高「請求次數上限」，不會產生額外費用。
-
-本專案的 `/api/ai-status` 已整合此查詢（快取 60 秒，查詢本身不消耗額度），
-並在 `remaining` 為 0 時直接跳過 OpenRouter，省下一次註定失敗的往返。
+> `motion` 12.23.24 在 dependencies 裡但**原始碼零引用**，是未使用依賴，可考慮日後移除。
 
 ---
 
-## 環境需求
+## 3. 系統架構與資料流
 
-- Node.js 22 以上
-- 一組 OpenRouter API Key（**選用，但強烈建議**，見下方說明）
+```
+瀏覽器 / APK WebView（React 19 + Vite）
+  │  localStorage：飲食紀錄、身分、慢性病、AI 模式、同意狀態、字級、TTS 設定
+  │
+  ├─ cloud_image 模式：圖片 Base64 ──POST /api/analyze-label──┐
+  ├─ cloud_text 模式：瀏覽器 OCR 文字（照片不出裝置）─────────┤
+  │                                                          ▼
+  │                                    server.ts（本機 Express）或 worker.ts（Cloudflare）
+  │                                        │  兩者是同一套 server/core.ts 的薄轉接層
+  │                                        ▼
+  │                              回應快取（SHA-256(圖)+慢性病+身分+mode，TTL 24h，200 筆 FIFO）
+  │                                        ▼
+  │                              orderedProviders()：依「今日已用/每日上限」升冪排序
+  │                                        ▼
+  │              OpenRouter（主力視覺，3 模型降級鏈）⇄ Gemini（gemini-3.6-flash）⇄ NVIDIA NIM（純文字）
+  │                                        ▼
+  │                     parseJsonLoose() → 後端確定性重算百分比 normalizeNutrientFacts()
+  │                                        ▼
+  │                              attachReminders() 慢性病提醒 → 回 JSON
+  │
+  └─ local_only 模式：前端直接 import server/localAnalysis.ts（264 行純函式）
+       零網路請求。伺服器與 AI 完全不參與。
+```
+
+要點：
+
+- **`server.ts` 與 `worker.ts` 都只是轉接層**，所有業務邏輯在 `server/core.ts`（1627 行）與 `server/handlers.ts`（1151 行，9 個 handler）。`core.ts` 只准用 `fetch`／`node:crypto`／`process.env`，**絕不可 import fs/path/os 或 tesseract.js**（Workers 不支援）。
+- `worker.ts` 的 `deps` 在 `fetch` 內**每請求建一份**（依 `env`），避免 isolate 跨請求污染；GET 會把 `url.searchParams` 併進 `body`，`server.ts:104-107` 必須保持一致。
+- 快取是**記憶體版**（本機 Express 與 Worker isolate 都一樣）：重啟即清。唯一持久化的是選配的 Cloudflare KV `QUIZ_BANK`（線上題庫同步用）。
+- 前端所有 API 呼叫必須走 `src/utils/apiBase.ts` 的 `apiUrl(path)`：APK 的 WebView origin 是 `https://localhost`，需解析成 `https://app.labelbuddy-ai.workers.dev` 絕對網址。
 
 ---
 
-## 安裝與啟動
+## 4. 三種分析模式與隱私架構
 
-```bash
-npm install
-```
+定義在 `src/data/analysisModes.ts`，`AnalysisMode = 'cloud_image' | 'cloud_text' | 'local_only'`：
 
-### 設定 API 金鑰
-
-到 https://openrouter.ai/keys 申請金鑰，然後：
-
-```bash
-cp .env.example .env
-```
-
-`.env` 內容：
-
-```
-OPENROUTER_API_KEY="sk-or-v1-..."
-```
-
-> ⚠️ **檔名必須是 `.env`。**
-> 伺服器使用 `dotenv.config()`，它預設只讀取 `.env`。
-> 命名為 `.env.local`、`.env.development` 等都不會被載入，金鑰會靜默失效。
-
-`.env` 已被 `.gitignore` 排除，不會被提交。
-
-### 啟動
-
-```bash
-npm run dev
-```
-
-開啟 http://localhost:3000
-
----
-
-## ⚠️ 沒有設定 `OPENROUTER_API_KEY` 會發生什麼事
-
-這點很重要，請務必了解：
-
-1. 標題列的狀態徽章會顯示「**本機備援引擎**」而不是「雲端 AI 辨識」。
-2. 所有掃描會改走 `server/` 底下的本機規則引擎，**不會真正辨識你拍的那張照片**。
-3. 目前的本機備援引擎（`server/smartNutritionAnalyzer.ts`）是**依圖片位元組長度**在三組寫死的
-   營養資料之間輪替，**與照片實際內容無關**。也就是說它可能對任何食品回覆捏造的結論。
-
-同樣的降級也會在雲端連續失敗時發生（見下方「延遲與穩定性」）。
-
-因此：**請務必設定金鑰，並注意降級時結果不可信。**
-
----
-
-## 模型選擇與參數（實測結論）
-
-`server.ts` 的 `DEFAULT_MODEL_CHAIN` 定義了免費模型的優先序。2026-09-23 以同一張高鈉泡麵標籤實測：
-
-| 模型 | 結果 |
-| --- | --- |
-| `inclusionai/ling-3.0-flash-vl:free` | ✅ 1.2~1.8 秒，`cost=0`，正確讀出鈉 1980mg，並從成分表抓到「花生油」觸發過敏警示 |
-| `google/gemma-4-31b-it:free` | ❌ 持續 429（上游 Google AI Studio 限流） |
-| `qwen/qwen3.8-27b:free` | ❌ 持續 429 |
-
-因此以 `ling-3.0-flash-vl` 為首選，其餘作為備援。可用 `.env` 的 `OPENROUTER_MODEL` 覆寫。
-
-### 兩個關鍵參數（改動前請先讀）
-
-**1. 必須關閉推理模式**（`reasoning: { enabled: false }`）
-
-`ling` 是推理型模型，預設會先產生大量思考 token（實測 766~1804 個），造成兩個後果：
-
-- 正式回答的 token 額度被吃光，JSON 被截斷（`finish_reason=length`）
-- 單次請求超過 45 秒
-
-實測關閉推理後，同一張標籤的回應時間由 **45 秒以上降到約 1.8 秒**。
-
-**2. 提示詞必須限制輸出長度**
-
-未限制時模型會寫出約 3000 tokens（2000+ 中文字）的長篇，端到端實測 **40~140 秒**，
-對在超市貨架前的長者完全不可用。提示詞中已加入明確字數上限
-（`plain_summary` ≤ 80 字、`alternative_advice` ≤ 60 字等），
-加上關閉推理後，端到端延遲降到 **3~6 秒**。
-
-> 附帶效益：限制長度同時改善了語音朗讀體驗——朗讀 2000 字對長者毫無意義。
-
-### 延遲與穩定性
-
-- 免費模型**會被上游間歇性限流（429）**。`callAiModel` 內建 3 次嘗試與指數退避
-  （0 / 1.5 / 3.5 秒），單次逾時上限 45 秒（可用 `AI_REQUEST_TIMEOUT_MS` 調整）。
-- 三次全失敗時會降級至本機備援引擎，此時 `analysis_mode` 為 `smart_nutrition_engine`。
-- OpenRouter 免費層有每日請求數上限（未儲值帳號通常為 50 次/日）。
-
----
-
-## 可用的 npm 指令
-
-| 指令 | 說明 |
-| --- | --- |
-| `npm run dev` | 啟動開發伺服器（Express + Vite 中介軟體，埠 3000） |
-| `npm run build` | 建置前端（`vite build`）並打包後端為 `dist/server.cjs` |
-| `npm start` | 執行正式版後端 |
-| `npm run preview` | 預覽 Vite 建置產物 |
-| `npm run lint` | 型別檢查（`tsc --noEmit`） |
-| `npm run clean` | 清除 `dist/` |
-
-> `npm start` 需搭配 `NODE_ENV=production`，否則 `server.ts` 會以開發模式啟動並嘗試載入 Vite 中介軟體。
-> Windows PowerShell：`$env:NODE_ENV="production"; npm start`
-
----
-
-## API 端點
-
-| 方法 | 路徑 | 狀態 | 說明 |
+| 模式 | 送什麼 | 什麼離開手機 | 斷網可用 |
 | --- | --- | --- | --- |
-| POST | `/api/analyze-label` | 使用中 | 接收標籤圖片 Base64 + 慢性病史 + 生理指標，回傳三色風險評估 |
-| GET | `/api/ai-status` | 使用中 | 回報金鑰與模型就緒狀態（**請以 `hasKey` 欄位判斷，勿只看 `status`**） |
-| GET | `/api/health` | 使用中 | 健康檢查 |
-| POST | `/api/analyze-indicators` | ⚠️ 無人呼叫 | 生理指標大白話分析。前端入口元件未被引用 |
-| POST | `/api/ask-health-question` | ⚠️ 無人呼叫 | 長者健康問答。前端入口元件未被引用 |
+| `cloud_image` | 圖片 Base64（後端代理給 AI） | 照片 | ✗ |
+| `cloud_text` | 瀏覽器 OCR 出的文字（`src/ocr/ocrBrowser.ts`：兩輪 `chi_tra+eng` → `chi_tra`，灰階對比拉伸前處理） | OCR 文字 | ✗（OCR 本身可離線跑） |
+| `local_only` | 什麼都不送。前端直接呼叫 `server/localAnalysis.ts` 純函式 | **零** | ✓ |
+
+隱私規則（改動前必讀，`scripts/check-privacy.ts` 會驗）：
+
+- 前端同意狀態存 `labelbuddy_cloud_consent_v1`，**預設 false**；切換模式時要語音告知。
+- 回應的 `data_handling` 由**後端依實際路徑**回報，不由前端宣稱。
+- 快取鍵必須含 `mode:` 維度與身分，避免「腎臟病患拿到健身族的答案」。
+- `android/app/src/main/AndroidManifest.xml` 的 `android:allowBackup="false"`：localStorage 裡有飲食紀錄/慢性病/身分，開備份會把這些同步上 Google 雲端，「紀錄只存在這台裝置」就不成立。
+- 離線「寧可說不知道也不要說錯」（`server/ocrLabel.ts`）：本機 OCR 至少讀到 3 個核心欄位且必須有鈉或糖，否則 `ocr_failed: true` + 「請重拍」+ nutrient_facts 空陣列；**不可把 ocr_failed 的結果拿去畫風險結論**。
 
 ---
 
-## 專案結構
+## 5. 環境變數
 
-```
-├── worker.ts                       # Cloudflare Workers 進入點（線上部署用）
-├── server.ts                       # Express 伺服器（本機開發用，130 行的薄轉接層）
-├── wrangler.toml                   # Cloudflare 部署設定
-├── server/                         # 平台無關的後端核心（兩層轉接共用同一份）
-│   ├── core.ts                     #   共用邏輯：供應商、快取、配額、提示詞、簡繁表
-│   ├── handlers.ts                 #   API handler（平台無關）
-│   ├── labelParser.ts              #   標籤文字解析（中英文皆可）
-│   ├── smartNutritionAnalyzer.ts   #   本機規則引擎（預設路徑）
-│   ├── localEngineEn.ts            #   本機引擎的英文對照
-│   ├── conditionAdvice.ts          #   慢性病專屬提醒（雙語）
-│   └── ocrLabel.ts                 #   Node 專屬 OCR（命令列實測用）
-├── index.html                      # 網頁入口
-├── vite.config.ts / tsconfig.json  # 建置與型別設定
-├── .env.example                    # 環境變數範本
-├── scripts/                        # 工具腳本（見下方「驗證指令」）
-└── src/
-    ├── main.tsx                    # React 掛載點
-    ├── App.tsx                     # 主控制器：導覽、狀態、掃描流程、語音
-    ├── theme.ts                    # 設計權杖（色彩、字級、間距、三重編碼）
-    ├── types.ts                    # 全域型別定義
-    ├── components/                 # UI 元件（6 個，全部在用）
-    ├── i18n/                       # 中英雙語（字典、Context、語言選擇器）
-    ├── ocr/ocrBrowser.ts           # 瀏覽器端 OCR（照片不離開裝置）
-    ├── data/                       # 靜態資料（身分、慢性病、教材、示範標籤、雙語對照）
-    └── utils/
-        ├── tts.ts                  # Web Speech API 封裝（粵語／國語／英文）
-        └── imageCompression.ts     # Canvas 前端壓縮（長邊 1024px、JPEG 0.8）
-```
+複製 `.env.example` 為 `.env`。**檔名必須是 `.env`**：`server.ts` 用 `dotenv.config()`，只讀 `.env`，命名成 `.env.local` 金鑰會靜默失效。
 
-### 驗證指令
-
-| 指令 | 作用 |
-| --- | --- |
-| `npm run lint` | `tsc --noEmit` 型別檢查 |
-| `npm run check:i18n` | 實際執行本機引擎，掃描輸出是否有中文殘留（英文模式用） |
-| `npm run check:ui` | 用真實 Chrome 走 9 個畫面掃描畫面文字並截圖 |
-| `npm run verify:conditions` | 確認 12 項慢性病都能觸發規則引擎 |
-| `npm run verify:all` | 上面三項一起跑 |
-
-### 目前的三個分頁
-
-1. **📸 拍照辨識** — 拍照／選圖／一鍵載入示範標籤，顯示三色結論與語音朗讀
-2. **🩺 健康設定** — 血壓／心跳／血糖量測，以及慢性病與過敏原勾選
-3. **📊 飲食紀錄** — 一週 A／B／C 分級、三色比例、匯出健康週報給家人
-
----
-
-## 已知落差與待辦
-
-以下是目前程式碼與設計文件之間**尚未對齊**的地方，修改前請先確認方向：
-
-### ⚠️ 最優先：免費模型的字元可靠度
-
-`inclusionai/ling-3.0-flash-vl:free` 是 27B 等級的免費模型，**判斷結論是可靠的，
-但個別中文字會出錯**。同一個「鈉」字，連續四次實測出現三種不同寫法：
-
-| 次數 | 實際輸出 | 正確應為 |
+| 變數 | 必要 | 說明 |
 | --- | --- | --- |
-| 1 | 鈣含量超高（1980毫克） | 鈉含量超高 |
-| 2 | ✅ 鈉含量超高（1980毫克） | — |
-| 3 | 鈦含量超高（1980毫克） | 鈉含量超高 |
-| 4 | 無糖低鈣 | 無糖低鈉 |
+| `GEMINI_API_KEY` | 二選一 | Google AI Studio；免費 5 次/分、1500 次/日。**澳門/香港/大陸區域封鎖**：呼叫會回 `400 FAILED_PRECONDITION: User location is not supported`，程式自動偵測並冷卻 6 小時（`REGION_BLOCK_COOLDOWN_MS`），不影響另一家 |
+| `GEMINI_MODEL` | 選用 | 預設 `gemini-3.6-flash`（`server/core.ts:140`） |
+| `GEMINI_BASE_URL` | 選用 | 預設 `https://generativelanguage.googleapis.com/v1beta` |
+| `OPENROUTER_API_KEY` | 二選一 | 主力視覺供應商；免費層約 50 次/日（未儲值）。儲值後依額度放大（OpenRouter 規則：買 10 點 → 1000/日） |
+| `OPENROUTER_MODEL` | 選用 | 留空用內建 3 模型降級鏈（見 §10）；填入單一模型名即改用該模型（換付費模型時**程式不用改**） |
+| `OPENROUTER_BASE_URL` | 選用 | 預設 `https://openrouter.ai/api/v1` |
+| `NVIDIA_API_KEY` | 選用 | NVIDIA NIM（`openai/gpt-oss-20b`，純文字，健身週報/本機備援時的第三供應商） |
+| `NVIDIA_BASE_URL` | 選用 | 預設 `https://integrate.api.nvidia.com/v1` |
+| `NVIDIA_ATTEMPT_TIMEOUT_MS` | 選用 | 單一 NIM 模型逾時，預設 12000（冷啟動慢的模型要快速讓位） |
+| `APP_URL` | 選用 | 對外網址，作為 OpenRouter 的 HTTP-Referer 標頭；線上部署時為 `https://app.labelbuddy-ai.workers.dev` |
+| `PORT` | 選用 | 本機伺服器埠，預設 3000 |
+| `AI_REQUEST_TIMEOUT_MS` | 選用 | 單次 AI 請求逾時，預設 45000 |
+| `AI_CACHE_TTL_MS` | 選用 | 快取存活，預設 86400000（24h）。同圖 + 同慢性病不重複呼叫，是省額度最有效的手段 |
+| `TESSERACT_LANG` | 選用 | `server/ocrLabel.ts:52` 預設 `chi_tra+eng`。**實測 `chi_tra+eng` 會噴亂碼**，正式環境建議設 `chi_tra`（這只影響伺服器端舊路徑；前端瀏覽器 OCR 已固定兩輪策略） |
+| `TESSDATA_PATH` | 選用 | OCR 語言資料目錄，部署到非標準工作目錄時用 |
+| `SHOW_OCR_TEXT` | 選用 | `1` 時 `npm run ocr:smoke` 印出 OCR 原始文字 |
+| `DISABLE_HMR` | 開發 | `true`（字串）關閉 Vite HMR 與檔案 watch（`vite.config.ts:81-82` 比對字串 `'true'`，`=1` 無效） |
+| `VITE_ALLOWED_HOSTS` | 開發 | dev server 允許的 host 後綴，預設 `.trycloudflare.com`。**刻意不用 `true`**，避免 DNS rebinding |
 
-（鈣 = calcium、鈦 = titanium，都是錯的；正確的是鈉 = sodium。）
+Worker 端的 secret 用 `wrangler secret put`（`npm run worker:secrets` 一鍵設 OpenRouter key），本機開發 Worker 用 `.dev.vars`。
 
-**風險評估**：`risk_level`、`warning_title`、`matched_conditions` 與營養數字都是正確的，
-受影響的是 `plain_summary` 的敘述文字。也就是說**結論不會錯，但說明會出現看不懂的字**。
-
-**已做的緩解**：
-
-- 提示詞中把術語規則提到第 2 條，並附上錯誤／正確示範（有效但非 100%）
-- 新增簡體→繁體後處理（`SIMPLIFIED_TO_TRADITIONAL`），修正了實測出現的「过敏 → 過敏」
-- 該對照表只收錄「簡繁一對一且無歧義」的字，刻意排除 后/後、干/乾、只/隻 這類有歧義者
-
-**無法用字串處理修好**：鈉 → 鈦 是同音／形近的**字元替換**，不是簡繁問題，
-用對照表改不了，硬改又有誤傷正確文字的風險。
-
-**建議方向**：正式上線時改用付費模型。OpenRouter 上有多個中文表現更好的視覺模型，
-只要在 `.env` 設定 `OPENROUTER_MODEL` 即可切換，程式不用改。
-免費層的瓶頸是中文輸出可靠度，不是辨識能力。
-
-### 1. ~~慢性病項目：文件寫 12 項，實際只有 4 項~~ ✅ 已解決
-
-`App.tsx` 現在直接以 `src/data/conditions.ts` 的 `PHYSICAL_INDICATORS` 為唯一來源
-（`const ALL_CONDITIONS = PHYSICAL_INDICATORS`，12 項），已無硬編碼的 4 項清單。
-`npm run verify:conditions` 會確認每一項都能觸發規則引擎與專屬提醒。
-
-### 2. ~~14 個元件中有 11 個未被任何地方引用~~ ✅ 已解決
-
-2026-09-29 已刪除這 11 個孤兒元件（共約 4,300 行）。
-刪除前經過兩道驗證：從 `src/main.tsx` 走 import 圖的可達性分析，
-以及全專案字串搜尋（確認沒有動態 import 或字串引用）。
-刪除後 `tsc`、`check:i18n`、`check:ui` 全過，bundle 大小不變
-（這些檔案本來就被 tree-shaking 排除了）。
-
-⚠️ **隨之移除的功能**（日後若需要，可從 git 歷史還原）：
-
-- 一鍵放大鏡／特大字體模式、高對比主題（原在 `SettingsModal`）
-- 語速、音量、自動播報開關、防連按 debounce（原在 `SettingsModal`）
-- 語音發問與飲食諮詢（原在 `SeniorHealthQASection`）
-- 生理指標 AI 分析與超市買菜指南（原在 `PhysicalIndicatorSection`）
-- 相機取景框（原在 `CameraViewfinderModal`）、使用說明（原在 `UsageGuideModal`）
-
-### 3. 本機備援引擎不具備實際辨識能力
-
-見上方「沒有設定 `OPENROUTER_API_KEY` 會發生什麼事」。
-
-**這一項目前比以往更值得注意**：現在雲端 AI 已經可以正常運作，代表本機備援引擎只在
-「無金鑰」或「雲端連續失敗（含免費層限流）」時才會啟動。而 `App.tsx` **不會把
-`analysis_mode` 顯示給使用者看**，所以長者無法分辨眼前的結論是真的 AI 辨識，還是規則引擎
-用圖片長度猜出來的。
-
-建議後續處理方向（任選）：
-
-- 在掃描結果卡片上加一個明顯標示，區分「雲端 AI 辨識」與「本機備援（僅供參考）」；或
-- 雲端失敗時直接回傳錯誤（HTTP 503），讓長者看到「請稍後再試」而不是捏造的結論。
-
-長期方向仍是改為在手機端部署量化的視覺辨識模型，取代目前的規則引擎。
-
-### 4. 生理指標有三個欄位無法從 UI 修改
-
-`kidneyStatus`、`symptoms`、`ageGroup` 在現役的 `VitalMetricsSection` 中沒有對應操作介面，
-但 `App.tsx` 會寫入硬編碼預設值。後端所有症狀相關的分支因此永遠不會觸發。
-
-### 5. 語音語系寫死為粵語
-
-`App.tsx` 有 8 處 `preferLanguage: 'cantonese'`，按鈕文案也寫死「（粵語）」。
-在未安裝粵語語音包的裝置上會自動降級為中文發音，但文案不會跟著變。
-
-### 6. 後端接受前端傳入的 API 金鑰
-
-`server.ts` 的三個端點都接受 `x-gemini-key` 標頭或 `body.apiKey` 作為金鑰來源，
-優先序為：前端傳入 → 環境變數。
-
-目前只有 `PhysicalIndicatorSection` 與 `SeniorHealthQASection` 這兩個**未被引用的元件**
-會傳送它，現役的 `App.tsx` 從不傳送。
-
-這是「使用者自備金鑰」的設計而非漏洞（洩漏的只會是使用者自己的金鑰），
-但由於端點沒有任何速率限制，對外開放時建議一併評估。
-**移除這條路徑前請先確認是否要接回上述兩個元件，否則會靜默失效。**
+只設一家金鑰也能運作：兩家依「今日使用率」輪替，任一家連續失敗自動冷卻跳過。**完全沒設金鑰時**，雲端模式會提示設定金鑰；本機（純函式）模式不受影響。
 
 ---
 
-## 授權
+## 6. 本地啟動
 
-Apache-2.0
+```bash
+npm install                 # 一次性
+cp .env.example .env        # 填入 GEMINI_API_KEY 或 OPENROUTER_API_KEY（至少一家）
+npm run dev                 # = tsx server.ts，含 predev 複製 OCR 資產
+# → http://localhost:3000
+```
+
+最精簡路徑就這三行。容易報錯的地方，按機率排序：
+
+1. **`npm run dev` 偶爾 `EBUSY: resource busy or locked, watch '…\src\…\.tmpdir\…'`**：Vite FSWatcher 撞上編輯器寫檔的暫存目錄（Windows 競態）。目錄是瞬態的，直接重啟即可；要長期安穩用 `DISABLE_HMR=true npm run dev`（但改檔後要手動重載）。
+2. **`.env` 沒被載入**：十之八九是檔名打錯（`.env.local` 不會被讀）。dev 啟動 log 會印 `injected env (N) from .env`，N=0 就是沒讀到。
+3. **Gemini 區域封鎖**：澳門/香港/大陸網路呼叫 Gemini 必回 400，不是金鑰問題；看 log 確認輪替已跳到 OpenRouter 即可。
+4. **連點 OCR 首次很慢**：瀏覽器 OCR 要下載 ~6.4MB 資產（`public/tesseract-core/`，已 gitignore，由 `predev`/`prebuild` 的 `copy-ocr-assets.mjs` 複製）；之後有快取。
+5. **埠被佔**：`EADDRINUSE: 0.0.0.0:3000` = 舊 dev server 沒退乾淨，等幾秒或殺掉舊程序。
+
+生產建置與啟動：
+
+```bash
+npm run build   # vite build + esbuild server.ts → dist/server.cjs
+npm run start   # node dist/server.cjs（提供 dist 靜態檔 + /api/*）
+```
+
+---
+
+## 7. npm 指令總表
+
+39 個 script（package.json 實測），按用途分組：
+
+**開發／建置**
+| 指令 | 內容 |
+| --- | --- |
+| `dev` | `tsx server.ts`（前置 `predev` 複製 OCR 資產） |
+| `build` | `vite build` + esbuild 打包 `server.ts → dist/server.cjs` |
+| `start` | `node dist/server.cjs` |
+| `preview` | `vite preview` |
+| `lint` | `tsc --noEmit`（型別檢查） |
+| `launch` / `phone` | 局網直開 / Cloudflare tunnel 手機試用 |
+
+**Worker（Cloudflare）**
+| 指令 | 內容 |
+| --- | --- |
+| `worker:dev` | `vite build && wrangler dev` |
+| `worker:deploy` | `vite build && wrangler deploy` |
+| `worker:secrets` | `wrangler secret put OPENROUTER_API_KEY` |
+
+**驗證（見 §15）**
+`verify:conditions`、`check:i18n`、`check:cache`、`check:diet`、`check:mode`、`check:lookup`、`check:quiz`、`check:learn`、`check:privacy`、`check:bank`、`check:parity`、`check:joins`、`check:consistency`、`verify:all`（= lint + 前述 12 項）
+
+**瀏覽器型驗證（要 dev server 在跑，不進 verify:all）**
+| 指令 | 內容 |
+| --- | --- |
+| `check:layout` | 360×640 長者最壞字級的版面稽核（穿出/裁切/孤行/擠壓） |
+| `measure:onboarding` | 引導頁 8 頁高度與向下提示行為斷言 |
+| `check:ui` | UI CJK 檢查 |
+| `check:conditions-ui` | 自訂病症 UI 流程（CDP 驅動） |
+| `check:tts` / `probe:tts` | TTS 診斷 / 語音探測 |
+
+**OCR / 發布**
+| 指令 | 內容 |
+| --- | --- |
+| `ocr:assets` / `ocr:smoke` | OCR 資產複製 / OCR 冒煙測試（esbuild 打包後跑，**不能直接用 tsx**，ESM loader 與 tesseract worker 衝突會 SIGTERM） |
+| `apk` | `node scripts/build-apk.mjs`（見 §12） |
+| `ship` | `node scripts/ship-all.mjs`（見 §11） |
+| `preview:labels` | 示範標籤預覽 |
+
+---
+
+## 8. API 端點
+
+**9 條，全部有前端元件在呼叫**（舊版 README 寫部分「無人呼叫」是錯的）。定義在 `server/handlers.ts`，路由表在 `worker.ts:67-82`：
+
+| 端點 | 方法 | 呼叫者 | 說明 |
+| --- | --- | --- | --- |
+| `/api/analyze-label` | POST | scan 分頁（`src/App.tsx` `sendImageForAnalysis` / `sendTextForAnalysis`） | 標籤分析主流程。body：`{imageBase64 \| ocrText, conditions[], profileId, language, analysisMode}` |
+| `/api/analyze-indicators` | POST | 健身專區（`FitnessZone`） | 身體指標 → 健身建議 |
+| `/api/ask-health-question` | POST | 健康問答（`HealthQASection`） | 健身/飲食自由問答；`local_only` 模式下前端直接走 `answerHealthQuestionLocally()` 不發此請求 |
+| `/api/fitness-report` | POST | 健身專區 | 健身週報（NVIDIA NIM 純文字） |
+| `/api/quiz-question` | POST | 食育學堂（`FoodEdClassroom`） | 生成測驗題 |
+| `/api/quiz-bank` | GET `?since=<ms>` | 食育學堂 | 題庫同步（選配 Cloudflare KV `QUIZ_BANK`） |
+| `/api/privacy` | GET | 設定頁 | 私隱說明文字 |
+| `/api/ai-status` | GET | 開發者面板 | 各供應商 configured/冷卻/額度狀態 |
+| `/api/health` | GET | 部署驗證 | 活性探針 |
+
+安全現況：
+
+- CORS `Access-Control-Allow-Origin: *`（刻意設計：APK WebView origin 是 `https://localhost`，必須跨來源；無 cookie/憑證所以可用 `*`），`Allow-Headers` 只有 `Content-Type`。
+- **伺服器不接受前端自帶金鑰**：舊版有 `resolveClientKey(req)`（讀 `x-gemini-key` header 或 `body.apiKey`）讓客戶端塞自己的 key 走免費池，等於公開 AI 代理；已於 2026-11-27 移除，`orderedProviders()` 簽名改為 `(hasImage = false)`。
+- 端點目前**無速率限制**（快取是第一道盾）。有額度保護：OpenRouter 剩額查詢 + 每日上限（`DAILY_QUOTA = { gemini: 1500, openrouter: 50 }`）、失敗冷卻（`COOLDOWN_MS` 10 分鐘、區域封鎖 6 小時）。
+- `express.json({ limit: '20mb' })`（`server.ts:52`）：保留接收舊客戶端 base64 圖的能力；現役前端 `cloud_text` 模式只送文字。
+
+---
+
+## 9. 專案結構
+
+```
+labelbuddy-ai/
+├─ server.ts                 153 行  本機 Express 轉接層（tsx 直接跑）
+├─ worker.ts                 204 行  Cloudflare Workers 轉接層
+├─ server/                   15 檔，7038 行
+│  ├─ core.ts               1627 行  快取/輪替/模型鏈/翻繁/後處理/normalize
+│  ├─ handlers.ts           1151 行  9 個 API handler
+│  ├─ smartNutritionAnalyzer.ts  773 行  本機（離線）營養引擎：18+ 病症提醒、紅黃綠文案
+│  ├─ localAnalysis.ts       264 行  前端離線模式直接 import 的純函式（禁 node:*/dotenv/process.env）
+│  ├─ localEngineEn.ts              離線英文引擎
+│  ├─ ocrLabel.ts                   伺服器端 OCR 解析（含否定詞防護、千分位判斷）
+│  ├─ labelParser.ts         441 行  標籤文字 → 結構化欄位
+│  ├─ conditionAdvice.ts / conditionConstraint.ts   慢性病提醒與限制
+│  ├─ smartIndicatorAnalyzer.ts / fitnessReport.ts  指標與健身週報
+│  ├─ smartHealthQA.ts              離線健康問答
+│  ├─ quizBank.ts / quizPrompt.ts / quizValidate.ts  題庫
+├─ src/                      47 檔
+│  ├─ App.tsx               4332 行  七分頁骨架 + 桌機 grid 版面
+│  ├─ theme.ts               324 行  Token：TONES/TYPE/WEIGHT/BORDER/SPACE/TOUCH/RADIUS/CARD_BASE…
+│  ├─ index.css                       :root font-size 20px + data-density 三級字級覆寫
+│  ├─ components/            18 檔 6355 行（FitnessZone 934 / OnboardingFlow 916 / DietHealthHistory 805 / FoodEdClassroom 687 / …）
+│  ├─ data/                  14 檔  analysisModes、conditions(25)、learnerProfiles(8)、quizBank、bilingual…
+│  ├─ i18n/                  translations.ts 1678 行 + I18nContext（zh-TW / en）
+│  ├─ ocr/ocrBrowser.ts      456 行  瀏覽器 OCR
+│  ├─ utils/                 apiBase、tts(753 行)、ttsSettings、fontScale
+├─ scripts/                  36 支   驗證、發布、APK、CDP 巡檢
+├─ android/                  Capacitor Android 專案（compileSdkVersion 36）
+├─ public/tesseract-core/    OCR 資產（gitignore，predev/prebuild 自動複製）
+├─ docs/專案交接文件.md        730 行  詳細交接（部分內容較舊，以本 README 為準）
+├─ AI_COLLAB.md              1237 行 多 AI 協作板（§4 訊息板只追加不覆寫）
+└─ wrangler.toml             name=app、main=worker.ts、[assets] directory=./dist、run_worker_first=["/api/*"]
+```
+
+localStorage 一覽（清除資料功能會按前綴全部清掉）：
+
+| 鍵 | 內容 | 定義處 |
+| --- | --- | --- |
+| `labelbuddy_selected_conditions` | 勾選的慢性病/過敏 | `src/App.tsx:273` |
+| `labelbuddy_conditions_migrated_v1` | 舊資料遷移旗標 | `src/App.tsx:274` |
+| `labelbuddy_custom_condition_v1` | 自訂病症 | `src/App.tsx:287` |
+| `labelbuddy_diet_records_v1` | 飲食紀錄 | `src/App.tsx:290` |
+| `labelbuddy_learner_profile_v1` | 身分 | `src/App.tsx:291` |
+| `labelbuddy_analysis_mode_v1` | AI 模式 | `src/App.tsx:299` |
+| `labelbuddy_cloud_consent_v1` | 雲端同意（預設 false） | `src/App.tsx:306` |
+| `labelbuddy_onboarded_v1` | 引導完成 | `src/App.tsx:373` |
+| `labelbuddy_fitness_v1` | 健身資料 | `src/components/FitnessZone.tsx:103` |
+| `labelbuddy_learning_progress_v1` | 學堂進度 | `src/data/learningProgress.ts:24` |
+| `labelbuddy_quiz_bank_v1` / `labelbuddy_quiz_sync_since_v1` | 題庫快取/同步點 | `src/data/quizBank.ts:32,136` |
+| `labelbuddy-language` | 介面語言 | `src/i18n/I18nContext.tsx:33` |
+| `labelbuddy_font_scale_v1` | 字級（comfortable/normal/compact） | `src/utils/fontScale.ts:41` |
+| `labelbuddy_tts_v1` | TTS 設定 | `src/utils/ttsSettings.ts:32` |
+
+---
+
+## 10. AI 供應商輪替與模型鏈
+
+`server/core.ts` 實測常數（2026-11-27）：
+
+| 常數 | 值 | 位置 |
+| --- | --- | --- |
+| `DEFAULT_MODEL_CHAIN`（OpenRouter） | `dots-studio/dots-3-note-preview:free` → `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` → `qwen/qwen3.8-27b:free` | `:166` |
+| `MAX_MODEL_CHAIN` | 3（OpenRouter `models` 陣列硬上限，超過回 400） | `:173` |
+| `GEMINI_MODEL` | `gemini-3.6-flash` | `:140` |
+| `NVIDIA_MODEL_CHAIN` | `['openai/gpt-oss-20b']`（純文字） | `:804` |
+| `DAILY_QUOTA` | `{ gemini: 1500, openrouter: 50 }` | `:186` |
+| `COOLDOWN_MS` / `REGION_BLOCK_COOLDOWN_MS` | 10 分鐘 / 6 小時 | `:202-203` |
+| `CACHE_TTL_MS` / `CACHE_MAX_ENTRIES` | 24h / 200 筆 FIFO | `:451-452` |
+
+輪替演算法（`orderedProviders(hasImage)`，`:258`）：
+
+1. 過濾：無有效金鑰的供應商剔除；冷卻中剔除；帶圖請求剔除 NVIDIA（NIM 無視覺模型）。
+2. 排序：按「今日已用 ÷ 每日上限」升冪 —— 兩家免費額度平均消耗。
+3. `callAiModel`（`:939`）逐家嘗試：OpenRouter 先查剩額（剩 0 跳過）；失敗 `failures++`，達 2 次（或 permanent）才冷卻。
+4. 成功後：`deepToTraditionalChinese()` 把簡體回應整棵轉繁體 → 後端確定性重算每日上限百分比 → `attachReminders()`。
+
+> 免費模型的已知問題：個別中文字不可靠（鈉→鈣/鈦、無糖→低鈣），判斷與數字正確、只有敘述文字受影響；同音形近字無法用字串表修。**要根治就在 `.env` 設 `OPENROUTER_MODEL` 換付費模型，程式不用改。**
+>
+> 實測效能（Tech Report 2026-11-12）：關閉 reasoning 45s→1.8s；NVIDIA `reasoning_effort:low` 6.67s→2.71s；快取命中 5065ms→7ms；tessdata_best 慢 2.35×／大 4.4×，不採用。
+
+---
+
+## 11. 部署與三管道一致性
+
+**三個管道必須一致**：GitHub 原始碼 ⇄ 線上 Cloudflare Worker ⇔ 桌面 APK。一致性靠 `x-build-id` 指紋驗證：
+
+```
+<meta name="x-build-id" content="<commit短雜湊>[-dirty]+<原始碼內容雜湊>" />
+```
+
+- 由 `scripts/build-stamp.mjs` 在 `vite build` 時注入 **index.html**（刻意不注入 JS —— 否則 bundle 雜湊會取決於 commit，sha256 永遠對不上）。
+- `npm run check:consistency` 逐項比對：工作區乾淨、origin/main 同步、dist 指紋、線上指紋與 bundle sha256、APK 指紋。
+
+**發布流程**：`node scripts/ship-all.mjs`（= `npm run ship`）6 步：
+
+0. 檢查 `git status --porcelain` **必須全空**，否則直接失敗（「工作區有未提交的變更 —— 先 commit 再執行本腳本」）
+1. `tsc` + 10 支 `check:*`（不含 `check:joins` 與瀏覽器型驗證；發布前建議先手動跑 `npm run verify:all`）
+2. `vite build`，讀 `dist/index.html` 的 bundle 名與 build-id
+3. `git push`（以 `origin/main` 是否前進判定，不看 push 結束碼）
+4. `wrangler deploy` → https://app.labelbuddy-ai.workers.dev
+5. `scripts/build-apk.mjs`
+6. `scripts/check-consistency.ts` 終檢
+
+ship-all **不幫你 commit**；腳本結尾提醒手動到 `AI_COLLAB.md` §4 追加訊息。Worker 的 `wrangler.toml`：`run_worker_first=["/api/*"]`、`[assets] directory="./dist"`、`APP_URL`/`AI_REQUEST_TIMEOUT_MS`/`AI_CACHE_TTL_MS` 已設。Worker **不提供** `recognizeImage`（無 tesseract.js），舊客戶端送圖會回 `OCR_NOT_AVAILABLE`。
+
+---
+
+## 12. APK 打包
+
+```bash
+npm run apk    # node scripts/build-apk.mjs
+```
+
+- 前置：JDK 21、Android SDK（實測 `ANDROID_HOME=C:\Users\user\Android\Sdk`，`platforms;android-36` + 任一 build-tools）。`build-apk.mjs` 從 `android/variables.gradle` 讀 `compileSdkVersion`，SDK 候選路徑含 `ANDROID_HOME`／`ANDROID_SDK_ROOT`／`%LOCALAPPDATA%\Android\Sdk`／`~/Android/Sdk`，缺料時錯誤訊息會給出對應的 `sdkmanager` 指令。
+- **把 `dist/` 打進 APK 而非 `server.url` 指向線上**：這是刻意設計 ——「只在本機」承諾完全不連網，介面若從網路載入就不成立。連帶 API 必須走 `apiBase.ts` 絕對網址（WebView origin 是 `https://localhost`，CORS 因此用 `*`）。
+- 相機走 `<input type="file" capture="environment">`（WebView 原生支援，**不需** Capacitor 相機外掛）；相簿 input **絕對不要加 capture**。
+- `capacitor.config.ts`：`appId ai.labelbuddy.app`、`appName 營養放大鏡`、`webDir dist`、`allowMixedContent: false`。
+- `AndroidManifest.xml`：`allowBackup=false`（隱私）、權限 INTERNET/CAMERA/READ_MEDIA_IMAGES/READ_EXTERNAL_STORAGE(maxSdkVersion=32)、`uses-feature camera required=false`、FileProvider `exported=false`。
+- 產物輸出於專案上層目錄（如 `營養放大鏡_20261112.apk`）。
+
+---
+
+## 13. 桌面版面
+
+2026-11-27 起移除「模擬手機外框」：<520px 維持手機單欄；≥520px 切換為真正的桌面 grid（`src/App.tsx` 最外層殼）：
+
+```
+┌──────────────────────────────────────────────┐
+│ header（品牌左、模式 chip、tagline 右）        │ row 1，col-span-2
+├──────────┬───────────────────────────────────┤
+│ 側邊欄    │  main（max-w 900px，@1440 加寬     │
+│ (grid    │  至 1120px)；內部 vertical scroll  │ rows 2
+│ row-2~3) │                                   │
+│          ├───────────────────────────────────┤
+│          │ footer 操作列（與 main 同寬對齊）    │ row 3
+└──────────┴───────────────────────────────────┘
+```
+
+關鍵實作：
+
+- 側欄三級寬度：`grid-cols-[240px_1fr]`（520–899）→ `248px`（900–1199）→ `304px`（≥1200）。304px 是「說明文字單行不折」的最小寬（276px 時折兩行、列高 77→100px）。
+- **Drawer 同一個 DOM 兼任手機抽屜與桌機常駐側欄**（`min-[520px]:static translate-x-0`…），不另寫一份 —— 兩份會撞 `#menu-item-*` id，自動化腳本會點錯節點。漢堡鈕與「關閉選單」在 ≥520px 隱藏。
+- `<main>` 用 grid 子項必配 `min-h-0 overflow-y-auto`（grid 子項預設 `min-height:auto`，漏了就把整頁撐高、捲動條跑到瀏覽器）。
+- 內容兩欄（首頁、scan、健康問答有答案時）一律 **≥900px 才生效**：600px 寬時硬切兩欄會把右欄壓碎。
+- 卡片視覺桌機柔化：`min-[520px]:rounded-[18px] border-[1.5px] border-slate-200` + 兩段柔和陰影；手機保留粗藍邊（長者對比需求，見 §14）。
+- 已驗證 600×800 / 1024×768 / 1366×650 / 1440×900 / 1920×1080 五種視窗無橫向溢出；360×640 長者字級版面由 `check:layout` 稽核。
+
+引導流程（`OnboardingFlow.tsx` 893 行 + `OnboardingLanguageStep.tsx`）在桌機以 560px 置中卡片呈現；捲動提示是**佔位的底部提示條**（flex 一列），不會浮壓內容。
+
+---
+
+## 14. 改動前必讀的不變式
+
+完整版在 `docs/專案交接文件.md` §3；最容易踩雷的濃縮在這（來源實測）：
+
+1. **字級只能是 16/18/19/20px**，16 是地板；弱化靠顏色/字重，不靠縮字。`src/index.css` 有 `:root{font-size:20px}`（rem 放大 1.25×，`text-xs`=15px 是違規尺寸），要精確尺寸一律任意值 `p-[12px]`。`data-density` 三級：comfortable（長者，16→19…）、compact、normal；**新增第五種字級（如 text-[22px]）必須同時補 compact 與 comfortable，漏了不報錯**。Token 在 `src/theme.ts`。
+2. **「佔每日上限幾 %」一律由後端 `normalizeNutrientFacts()` 重算**（模型算術會無聲出錯）；門檻 30%、最多 3 項；limit 與 target 方向相反（鈉 120% 壞、蛋白質 120% 好），`NutrientFactBars.tsx` 的 `factTone()` 分開處理；三條路徑（雲端成功/快取命中/本機備援）都要套用。
+3. **慢性病比對是中文子字串 `.includes()`**（`server/smartNutritionAnalyzer.ts`），不是 id —— 改 `src/data/conditions.ts` 的 `name` 會靜默少警示，改完必跑 `npm run verify:conditions`。
+4. 快取鍵必含身分與 mode；`RISK_TONE`/`RISK_ICON`/`RISK_LABEL` 必須一起用（紅綠色盲男性約 8%）。
+5. 過敏原否定詞防護：`hasPositiveMatch()` 關鍵字前 6 字內有否定詞（無/不含/未含/未檢出）就略過；`ALLERGEN_RULES` 刻意不收單獨「魚」「卵」「麥芽」。
+6. AI 稱謂規則（`server/core.ts:1404 ADDRESS_RULE`）：一律「您好」＋「您」，禁用阿公/奶奶等（不知性別年齡）。
+7. **overlay 的斷點雙寫**：任何 `fixed inset-0` 全螢幕層在桌機 grid 殼下要 `min-[520px]:absolute`，否則鋪滿視窗（現全部 10 處已處理，新增 modal 時別漏）。
+8. `localAnalysis.ts` 不得 import `node:*`、`dotenv`、讀 `process.env`（前端與 Worker 都要用，`check:parity` 有斷言）。
+9. 自動化腳本依賴的 DOM id 是**對外契約**：`#onboarding-flow`（必須在捲動元素上）、`#onboarding-language-gate`、`#menu-item-${tab}`、`#btn-open-menu`、`#btn-home-camera`、`#btn-one-click-camera`、`#btn-pick-from-gallery`、`#btn-retake-photo`、`#qa-input` 等。改名/搬位前先 grep `scripts/`。
+10. 英文翻譯拼接（翻譯字串隔著 `<strong>` 相接）必須帶尾空格，`check:joins` 會抓；中文用全形標點不需空格。
+
+---
+
+## 15. 驗證體系
+
+**無單元測試框架**；驗證= 型別檢查 + 33 支專用腳本（golden fixture 比對 + CDP 瀏覽器巡檢）。
+
+- **`npm run verify:all`**（13 關，2026-11-27 全綠）：`lint` → `verify:conditions`（病症關鍵字 ↔ 後端比對同步）→ `check:i18n`（中文漏進英文/缺鍵）→ `check:joins`（英文拼接空格）→ `check:cache`（快取鍵含身分/mode）→ `check:diet`（紀錄語言）→ `check:mode`（三模式常數一致）→ `check:lookup`（lookup 鍵）→ `check:quiz`（題庫鍵）→ `check:learn`（學堂內容映射）→ `check:privacy`（prompt 不外洩病史原文）→ `check:bank`（線上/本機題庫同步）→ `check:parity`（**後端 API ＝ 前端純函式 ＝ 重構前 golden**，32 組 fixture、18 欄位齊全、ocr_failed 不捏造、離線模組零 node 依賴）。
+- **瀏覽器型**（dev server 在 3000 時手動跑）：`check:layout`（360×640 長者字級版面稽核）、`measure:onboarding`（引導頁 8 頁捲動提示斷言）、`check:ui`、`check:conditions-ui`、`check:tts`。
+- **`check:consistency`**：三管道指紋比對（見 §11）。
+- 基線參考：360×640 `check:layout` 目前僅剩 4 筆「孤行」警告，來源是**雲端 AI 生成的文案**（`label_reading_tip`/`alternative_advice` 在 19px/286px 框的固有現象），非硬編碼缺陷，屬已知非阻塞項。
+
+---
+
+## 16. 已知限制與未完成事項
+
+誠實清單（2026-11-27）：
+
+- **無單元測試**（見 §15 的替代驗證體系）。
+- **快取是記憶體版**：重啟即清；沒有 KV 持久化分析快取。
+- **端點無速率限制**：靠快取 + 供應商每日上限擋量；公開對 Internet 的話建議再加一層。
+- **語音輸入未實作**：TTS（朗讀）完整，Web Speech Recognition 不在依賴裡；`HealthQASection` 檔頭有註記。健康問答僅打字輸入。
+- **免費模型中文字偶發錯字**（§10）；根治靠付費模型，`.env` 一行解決。
+- **Gemini 澳門/香港/大陸區域封鎖**：服務層限制，程式已自動冷卻跳過。
+- **`motion` 依賴未使用**，可移除。
+- **`docs/專案交接文件.md` 較舊**（寫 localOnly 布林、伺服器端 OCR、6 身分）：以本 README 為準，§3 的不變式仍然有效。
+- 指標分析（`analyze-indicators`）回應的部分欄位 UI 呈現仍簡化。
+- 引導頁在桌機為 560px 置中卡片（未做桌面專屬兩欄）；屬可接受現狀。
+
+---
+
+## 17. 授權
+
+Apache-2.0。

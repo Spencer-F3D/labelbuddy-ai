@@ -133,8 +133,21 @@ export const HealthQASection: React.FC<HealthQASectionProps> = ({ analysisMode }
     'qa.suggestGrapefruit',
   ] as const;
 
+  /**
+   * 桌機版面：左欄提問、右欄回答（≥900px）。
+   *
+   * ★ 只有在「已經有答案」時才分兩欄 —— 沒有答案時右欄是空的，
+   *   硬切成兩欄只會把提問框壓成不到一半寬，比單欄更難用。
+   * ★ 手機（<900px）完全不變：`flex flex-col space-y-4` 原樣保留。
+   */
+  const answerLayout = answer
+    ? 'min-[900px]:grid min-[900px]:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] min-[900px]:gap-[24px] min-[900px]:items-start min-[900px]:space-y-0'
+    : '';
+
   return (
-    <div className="flex flex-col space-y-4">
+    <div className={`flex flex-col space-y-4 ${answerLayout}`}>
+      {/* ── 左欄：說明＋快選＋（本機限制）＋輸入框＋錯誤訊息 ─────────── */}
+      <div className={`flex flex-col space-y-4 ${answer ? 'min-[900px]:space-y-[16px]' : ''}`}>
       {/* ★ 2026-10-07：開頭這一句要**依模式**不同。
           原本固定寫「AI 會看您上面填的數字」，那有兩個問題：
             ① 只在本機模式根本沒有 AI —— 與下方的限制說明直接矛盾
@@ -207,9 +220,11 @@ export const HealthQASection: React.FC<HealthQASectionProps> = ({ analysisMode }
           {t('qa.error')}
         </p>
       )}
+      </div>
 
+      {/* ── 右欄：回答（≥900px 時在右邊，手機時接在下面）─────────────── */}
       {answer && (
-        <div className="flex flex-col space-y-3 pt-1">
+        <div className="flex flex-col space-y-3 pt-1 min-[900px]:rounded-[18px] min-[900px]:border-[1.5px] min-[900px]:border-slate-200 min-[900px]:bg-white min-[900px]:p-[20px] min-[900px]:pt-[20px] min-[900px]:shadow-[0_1px_2px_rgba(15,23,42,0.04),0_12px_28px_-20px_rgba(15,23,42,0.35)]">
           {/* 走雲端還是走離線？跟指標分析一樣要講清楚。
               ★ 2026-10-07：離線要再分兩種 ——
                 「使用者自己選了只在本機」與「臨時連不上 AI」是**不同的事**，
