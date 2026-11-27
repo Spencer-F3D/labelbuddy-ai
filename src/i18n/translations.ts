@@ -446,6 +446,13 @@ const zhTW = {
   'qa.localLimitation':
     '只在本機模式的限制：回答來自 App 內建的常見問題，不是 AI 生成 —— 只涵蓋常見問法，也不會針對您的個人狀況深入分析。重要問題請詢問醫師或藥師。',
   'qa.error': '目前連不上 AI，請稍後再試一次。',
+  /* 語音輸入（2026-11-28）：單句模式 —— 按一次講一句。 */
+  'qa.voice': '用說的',
+  'qa.voiceListening': '正在聽您說話…',
+  'qa.voiceHint': '按一下，講完您的問題，我會自動填進輸入框。',
+  'qa.voiceError':
+    '沒有聽到您的聲音。請再按一次試試，或直接打字輸入。（首次使用會詢問麥克風權限，請按「允許」）',
+  'qa.voiceUnsupported': '這個裝置不支援語音輸入，請直接打字。',
 
   // ── 首次啟動引導頁（2026-09-29）──────────────────────────────
   'onboard.stepOf': '第 {n} 步，共 {total} 步',
@@ -1228,6 +1235,13 @@ const en: Record<TranslationKey, string> = {
   'qa.localLimitation':
     'Limits of on-device mode: answers come from the app\u2019s built-in FAQ, not from an AI. They cover common phrasings only and do not analyse your personal situation. For anything important, please ask a doctor or pharmacist.',
   'qa.error': 'Cannot reach the AI right now. Please try again in a moment.',
+  /* Voice input (2026-11-28): single-utterance mode — tap, speak once. */
+  'qa.voice': 'Speak',
+  'qa.voiceListening': 'Listening…',
+  'qa.voiceHint': 'Tap once, say your question, and I will fill it in for you.',
+  'qa.voiceError':
+    'No voice was heard. Try again, or type your question instead. (The browser will ask for microphone permission the first time — tap Allow.)',
+  'qa.voiceUnsupported': 'Voice input is not available on this device. Please type instead.',
 
   // ── First-run onboarding (2026-09-29) ───────────────────────────
   'onboard.stepOf': 'Step {n} of {total}',

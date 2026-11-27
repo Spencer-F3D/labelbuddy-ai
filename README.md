@@ -240,7 +240,7 @@ npm run start   # node dist/server.cjs（提供 dist 靜態檔 + /api/*）
 
 - CORS `Access-Control-Allow-Origin: *`（刻意設計：APK WebView origin 是 `https://localhost`，必須跨來源；無 cookie/憑證所以可用 `*`），`Allow-Headers` 只有 `Content-Type`。
 - **伺服器不接受前端自帶金鑰**：舊版有 `resolveClientKey(req)`（讀 `x-gemini-key` header 或 `body.apiKey`）讓客戶端塞自己的 key 走免費池，等於公開 AI 代理；已於 2026-11-27 移除，`orderedProviders()` 簽名改為 `(hasImage = false)`。
-- 端點目前**無速率限制**（快取是第一道盾）。有額度保護：OpenRouter 剩額查詢 + 每日上限（`DAILY_QUOTA = { gemini: 1500, openrouter: 50 }`）、失敗冷卻（`COOLDOWN_MS` 10 分鐘、區域封鎖 6 小時）。
+- **速率限制（2026-11-28）**：會燒 AI 額度的 5 條 POST（analyze-label / analyze-indicators / ask-health-question / fitness-report / quiz-question）有 per-IP 滑動視窗限流，預設 **10 次/60 秒**（`server/rateLimit.ts`；Express 端取 `socket.remoteAddress`、Worker 端取 `CF-Connecting-IP`，擋下回 429 + `Retry-After`）。記憶體版：Worker isolate 重啟會重置（限流是粗閘，守額度靠 DAILY_QUOTA）。測試腳本用環境變數 `RATE_LIMIT_MAX=0` 關閉。GET 端點（privacy / ai-status / health / quiz-bank）不限流。另有額度保護：OpenRouter 剩額查詢 + 每日上限（`DAILY_QUOTA = { gemini: 1500, openrouter: 50 }`）、失敗冷卻（`COOLDOWN_MS` 10 分鐘、區域封鎖 6 小時）。
 - `express.json({ limit: '20mb' })`（`server.ts:52`）：保留接收舊客戶端 base64 圖的能力；現役前端 `cloud_text` 模式只送文字。
 
 ---
@@ -431,8 +431,8 @@ npm run apk    # node scripts/build-apk.mjs
 
 - **無單元測試**（見 §15 的替代驗證體系）。
 - **快取是記憶體版**：重啟即清；沒有 KV 持久化分析快取。
-- **端點無速率限制**：靠快取 + 供應商每日上限擋量；公開對 Internet 的話建議再加一層。
-- **語音輸入未實作**：TTS（朗讀）完整，Web Speech Recognition 不在依賴裡；`HealthQASection` 檔頭有註記。健康問答僅打字輸入。
+- **端點速率限制（2026-11-28 已加）**：per-IP 滑動視窗限流（見 §安全節）。剩餘缺口只是「限流狀態在記憶體，Worker isolate 重啟會重置」——粗閘夠用，守額度靠每日上限。
+- **語音輸入（2026-11-28 已實作，限定條件）**：健康問答有「用說的」按鈕（`src/utils/speechInput.ts`，Web Speech Recognition，單句模式、不自動送出）。只在 Chrome／Edge 等支援的瀏覽器顯示 —— Firefox、桌機 Safari、**Android WebView（APK）不支援**；「只在本機」模式隱藏（Chrome 語音辨識會把音訊送 Google 伺服器，與零網路承諾衝突）。TTS（朗讀）不受影響，全平台可用。
 - **免費模型中文字偶發錯字**（§10）；根治靠付費模型，`.env` 一行解決。
 - **Gemini 澳門/香港/大陸區域封鎖**：服務層限制，程式已自動冷卻跳過。
 - **`motion` 依賴未使用**，可移除。

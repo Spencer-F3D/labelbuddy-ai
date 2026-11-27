@@ -15,16 +15,24 @@
  *   等於用假數字回答他，而且**畫面完全看不出來**。
  *   現在的背景只有「他已勾選的慢性病」，那也是他真正告訴過我們的東西。
  *
- * ⚠️ 語音「輸入」尚未實作（需要 Web Speech Recognition，目前專案沒有）。
- *    語音「輸出」（唸給我聽）已經有了。
+ * ⚠️ 語音「輸入」：2026-11-28 已實作（`src/utils/speechInput.ts`，Web Speech Recognition）。
+ *    只在「支援且非 local_only」時顯示 —— Android WebView（APK）不支援，
+ *    且語音辨識要送 Google 伺服器，與「只在本機」的零網路承諾衝突，所以那個模式隱藏。
+ *    語音「輸出」（唸給我聽）早就有。
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { apiUrl } from '../utils/apiBase';
-import { MessageCircleQuestion, Volume2 } from 'lucide-react';
+import { MessageCircleQuestion, Mic, Square, Volume2 } from 'lucide-react';
 import { AnalysisMode, HealthQuestionAnswer } from '../types';
 import { speakText, stopSpeech, ttsLanguageFor } from '../utils/tts';
 import { useI18n } from '../i18n/I18nContext';
+import {
+  isSpeechInputSupported,
+  recognitionLanguageFor,
+  startSpeechInput,
+  type SpeechInputHandle,
+} from '../utils/speechInput';
 // ★ 2026-10-07：「只在本機」時直接在裝置上回答（零網路）。
 //   與後端 `handleAskHealthQuestion` 的 localOnly 分支是**同一支引擎**。
 import { answerHealthQuestionLocally } from '../../server/localAnalysis';
@@ -45,6 +53,65 @@ export const HealthQASection: React.FC<HealthQASectionProps> = ({ analysisMode }
   const [answer, setAnswer] = useState<HealthQuestionAnswer | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+
+  /**
+   * ★ 語音輸入（2026-11-28）。
+   *
+   * 【顯示條件 —— 三個都成立才渲染麥克鈕】
+   *   ① 瀏覽器支援 Web Speech Recognition（Chrome/Edge 有；Firefox、
+   *      桌機 Safari、**Android WebView（APK）沒有**）。
+   *   ② 不是 `local_only` 模式 —— 語音辨識會把音訊送 Google 伺服器，
+   *      與「零網路請求」的承諾直接衝突。
+   *   ③ 正在等待提問（busy 時不給開新的一句）。
+   *
+   * 【互動】單句模式：按 → 講一句 → 自動結束並填入輸入框（不自動送出 ——
+   *   讓長者先看到辨識出的字，錯字可以改，再自己按「問 AI」）。
+   */
+  const voiceSupported = isSpeechInputSupported() && analysisMode !== 'local_only';
+  const [listening, setListening] = useState(false);
+  const [voiceError, setVoiceError] = useState(false);
+  const speechHandleRef = useRef<SpeechInputHandle | null>(null);
+
+  // 切頁／卸載時收掉進行中的辨識（不收的話 recognition 可能還在聽）
+  useEffect(() => {
+    return () => {
+      speechHandleRef.current?.stop();
+      speechHandleRef.current = null;
+    };
+  }, []);
+
+  const stopListening = () => {
+    speechHandleRef.current?.stop();
+    speechHandleRef.current = null;
+    setListening(false);
+  };
+
+  const toggleVoice = () => {
+    if (listening) {
+      stopListening();
+      return;
+    }
+    setVoiceError(false);
+    setQuestion('');
+    const handle = startSpeechInput({
+      language: recognitionLanguageFor(language),
+      onInterim: (text) => setQuestion(text),
+      onFinal: (text) => setQuestion(text),
+      onError: () => {
+        setVoiceError(true);
+        setListening(false);
+        speechHandleRef.current = null;
+      },
+      onEnd: () => {
+        setListening(false);
+        speechHandleRef.current = null;
+      },
+    });
+    if (handle) {
+      speechHandleRef.current = handle;
+      setListening(true);
+    }
+  };
 
   const ask = async (text: string) => {
     const q = text.trim();
@@ -201,10 +268,51 @@ export const HealthQASection: React.FC<HealthQASectionProps> = ({ analysisMode }
           id="qa-input"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
-          placeholder={t('qa.placeholder')}
+          placeholder={listening ? t('qa.voiceListening') : t('qa.placeholder')}
           rows={2}
           className="w-full rounded-xl border-2 border-slate-300 p-3 text-[18px] font-bold text-slate-900 bg-white leading-relaxed"
         />
+        {/* ★ 語音輸入（2026-11-28）：支援的瀏覽器 + 非 local_only 才顯示。
+            麥克鈕與輸入框同寬列排 —— 長者的主要輸入方式就是講話，字要大要顯眼。 */}
+        {voiceSupported && (
+          <div className="flex flex-col gap-1.5">
+            <button
+              type="button"
+              onClick={toggleVoice}
+              disabled={busy}
+              aria-pressed={listening}
+              id="qa-voice-button"
+              className={`w-full min-h-[56px] px-4 py-2 rounded-xl text-[18px] font-black whitespace-nowrap cursor-pointer flex items-center justify-center gap-2 border-2 transition-colors ${
+                listening
+                  ? 'bg-rose-700 hover:bg-rose-800 border-rose-900 text-white animate-pulse'
+                  : 'bg-white border-blue-800 text-blue-900 hover:bg-slate-50'
+              }`}
+            >
+              {listening ? (
+                <>
+                  <Square className="w-[22px] h-[22px]" aria-hidden="true" />
+                  {t('qa.voiceListening')}
+                </>
+              ) : (
+                <>
+                  <Mic className="w-[22px] h-[22px]" aria-hidden="true" />
+                  {t('qa.voice')}
+                </>
+              )}
+            </button>
+            {!listening && !voiceError && (
+              <p className="text-[16px] font-bold text-slate-600 leading-relaxed">{t('qa.voiceHint')}</p>
+            )}
+            {voiceError && (
+              <p
+                role="alert"
+                className="text-[16px] font-black text-amber-950 bg-amber-50 border-2 border-amber-400 rounded-xl px-[12px] py-[8px] leading-relaxed"
+              >
+                {t('qa.voiceError')}
+              </p>
+            )}
+          </div>
+        )}
         <button
           type="button"
           onClick={() => void ask(question)}

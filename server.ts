@@ -43,6 +43,16 @@ import {
 import { handleFitnessReport } from './server/fitnessReport';
 import { makeMemoryQuizBankStore } from './server/quizBank';
 import type { ApiResult, CoreDeps, PlatformRequest } from './server/core';
+/**
+ * 速率限制（2026-11-28）：公開端點的第一道硬閘。
+ * 只限會燒外部 AI 額度的 POST 路徑（見 `isAiRoute`）。
+ */
+import {
+  checkRateLimit,
+  clientIpFrom,
+  isAiRoute,
+  rateLimitResult,
+} from './server/rateLimit';
 
 const app = express();
 // 允許以環境變數覆寫埠號（雲端平台會要求監聽 $PORT）
@@ -94,6 +104,22 @@ function route(handler: (body: any, headers: Headers, deps: CoreDeps) => Promise
   return async (req: express.Request, res: express.Response) => {
     try {
       const platformReq: PlatformRequest = { body: req.body, headers: req.headers };
+
+      /**
+       * ★ 2026-11-28：AI 類端點的 per-IP 速率限制。
+       *   本機拿 `req.socket.remoteAddress`（ Workers 端拿 `CF-Connecting-IP`，
+       *   見 `worker.ts` 同一段）。快取命中也會被限流計到 —— 可接受：
+       *   限流的對象是「不斷換內容灌量」的行為，正常人一分鐘到不了 10 次。
+       */
+      if (isAiRoute(req.path)) {
+        const ip = clientIpFrom(platformReq.headers, req.socket.remoteAddress ?? '');
+        const limit = checkRateLimit(ip);
+        if (!limit.allowed) {
+          const blocked = rateLimitResult(limit.retryAfterSec);
+          res.status(blocked.status).set('Retry-After', String(limit.retryAfterSec)).json(blocked.json);
+          return;
+        }
+      }
       /**
        * ★ 2026-10-07：GET 要傳**查詢參數**（`?since=...`）。
        *

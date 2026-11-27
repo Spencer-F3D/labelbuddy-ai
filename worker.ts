@@ -38,6 +38,15 @@ import {
 import { handleFitnessReport } from './server/fitnessReport';
 import type { ApiResult, CoreDeps } from './server/core';
 import { makeQuizBankStore, type KvLike } from './server/quizBank';
+/**
+ * 速率限制（2026-11-28）：公開端點的第一道硬閘（與 server.ts 同一套模組）。
+ */
+import {
+  checkRateLimit,
+  clientIpFrom,
+  isAiRoute,
+  rateLimitResult,
+} from './server/rateLimit';
 
 /**
  * 平台相依能力。
@@ -148,6 +157,27 @@ export default {
           status: 405,
           json: { error: 'METHOD_NOT_ALLOWED', message: `此端點只接受 ${route.method}。` },
         });
+      }
+
+      /**
+       * ★ 2026-11-28：AI 類端點的 per-IP 速率限制（與 `server.ts` 同一套）。
+       *
+       * 【為什麼要】`/api/*` 是公開端點（CORS `*`），快取擋得掉重複請求，
+       *   但擋不掉每次都換內容的灌量 —— 每一次都燒免費 AI 額度。
+       *
+       * 【isolate 重置】Worker 的 module 層狀態會隨 isolate 重建而清空 ——
+       *   限流是防濫用的粗閘，不是計費機制，可接受（真正守額度的是 core.ts 的 DAILY_QUOTA）。
+       *
+       * 【IP 來源】Cloudflare 對每個請求都會填 `CF-Connecting-IP`；
+       *   拿不到時 fallback 'unknown' = 所有人共用一個桶（刻意保守）。
+       */
+      if (isAiRoute(url.pathname)) {
+        const ip = clientIpFrom(Object.fromEntries(request.headers), 'unknown');
+        const limit = checkRateLimit(ip);
+        if (!limit.allowed) {
+          const blocked = rateLimitResult(limit.retryAfterSec);
+          return jsonResponse(blocked, { 'Retry-After': String(limit.retryAfterSec) });
+        }
       }
 
       try {

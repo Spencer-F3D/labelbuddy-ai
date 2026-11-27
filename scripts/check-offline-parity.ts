@@ -255,7 +255,21 @@ const DATA_FIELDS = [
     server = spawn(
       process.execPath,
       [path.resolve('node_modules/tsx/dist/cli.mjs'), 'server.ts'],
-      { env: { ...process.env, PORT: String(PORT), NODE_ENV: 'production' }, stdio: 'ignore' }
+      {
+        env: {
+          ...process.env,
+          PORT: String(PORT),
+          NODE_ENV: 'production',
+          /**
+           * ★ 2026-11-28：這支檢查要對測試伺服器連打 32 次
+           *   `/api/analyze-label`，而 server 現在有 per-IP 速率限制（10 次/分鐘）。
+           *   `RATE_LIMIT_MAX=0` 關掉限流 —— 檢查腳本不是濫用者，
+           *   限流的驗證另有手動測試（連打 13 次確認第 6 次起回 429）。
+           */
+          RATE_LIMIT_MAX: '0',
+        },
+        stdio: 'ignore'
+      }
     );
     let ready = false;
     for (let i = 0; i < 60; i++) {
