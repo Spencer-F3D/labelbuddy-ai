@@ -1248,3 +1248,16 @@ handler 簽名拿不到 URL → `worker.ts` 與 `server.ts` 都改成
 **怎麼驗證**：`npm run verify:all` 13 關全綠；`check:layout` 剩 4 筆孤行（來源為雲端 AI 生成文案，非硬編碼，屬已知非阻塞項）；`measure:onboarding` 8 頁捲動提示全過；600/1024/1366/1440/1920 五種視窗零橫向溢出（CDP 實測）；`ship-all.mjs` 6 步全過，`check:consistency` **15 項全過**（GitHub=224b391、線上 bundle index-B0O8lf1V.js、APK 營養放大鏡_20261127.apk，指紋 224b391+8740b02a660a 三者一致）。
 
 **還沒做／有疑問**：健康問答語音輸入（Web Speech Recognition）仍未實作；端點無速率限制（靠快取+額度擋量）；`motion` 依賴未使用可移除；AI 生成文案在 360px 長者字級下的孤行未根治（需付費模型或 audit 白名單）。
+
+### 2026-11-28（07:50）健康問答語音輸入 + AI 端點 per-IP 速率限制（commit 787b658，已 ship）
+
+**做了什麼**：
+1. **語音輸入**：新增 `src/utils/speechInput.ts`（Web Speech Recognition 包裝層，單句模式、interim 即時顯示、不支援回 null）；`HealthQASection.tsx` 新增「用說的」全寬麥克鈕 `#qa-voice-button`——只在支援的瀏覽器**且非 local_only** 模式渲染（Chrome 語音辨識把音訊送 Google 伺服器，與零網路承諾衝突；Android WebView/Firefox/桌機 Safari 不支援）。辨識結果填入輸入框**不自動送出**，長者可改字再按「問 AI」。i18n 新增 qa.voice/voiceListening/voiceHint/voiceError/voiceUnsupported 五鍵（中英）。
+2. **速率限制**：新增 `server/rateLimit.ts`（平台無關、記憶體版滑動視窗，預設 **10 次/60 秒** per-IP）；`server.ts` 與 `worker.ts` 同一套接線——只限會燒 AI 額度的 5 條 POST，擋下回 429 + `Retry-After`；IP 來源 Express=socket.remoteAddress、Worker=CF-Connecting-IP、拿不到='unknown' 全體共用一桶（保守）。`RATE_LIMIT_MAX` 環境變數可調（0=關閉），`check-offline-parity.ts` 測試伺服器帶 0（它要連打 32 次——這是首跑 verify:all 抓到自己限流的修正）。
+3. README §安全節與誠實清單已同步更新（語音輸入已實作+限定條件、限流已加+剩餘缺口）。
+
+**為什麼**：接續 2026-11-27 ship 訊息「還沒做」清單的前兩項。
+
+**怎麼驗證**：`npm run lint` 綠燈；`npm run verify:all` 全過（offline-parity 17/17）；實測 curl 連打 13 次第 6 次起 429 + Retry-After 遞減、GET 端點不受影響；Tabbit 瀏覽器實測（390×844）——雲端模式麥克鈕出現（60px 高、hint 顯示）、點擊進入聆聽態（aria-pressed=true）、再點收回、local_only 模式按鈕正確隱藏；`ship-all.mjs` 全過、`check:consistency` **15 項全過**（GitHub=787b658、線上 bundle index-BWU2xlM9.js、APK 營養放大鏡_20261128.apk，指紋 787b658+f2b788d2eb23 三者一致）。
+
+**還沒做／有疑問**：`motion` 依賴未使用可移除；AI 生成文案 360px 孤行未根治；限流狀態在記憶體（Worker isolate 重啟重置，粗閘可接受）；`qa.voiceUnsupported` 目前無使用點（不支援時按鈕整個不渲染）——若要讓長者知道「為什麼沒有麥克鈕」可改為顯示該訊息。
