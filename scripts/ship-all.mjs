@@ -47,13 +47,25 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SITE = 'https://app.labelbuddy-ai.workers.dev';
-const GIT = 'C:/Program Files/Git/cmd/git.exe';
+// Git 可執行檔候選：相鄰機器的 Git for Windows 安裝位置不一定相同，逐一偵測。
+// 2026-11-27：原寫死 'C:/Program Files/Git/cmd/git.exe' 在新機器不存在，改為候選清單。
+const GIT_CANDIDATES = [
+  process.env.GIT_EXE,
+  'C:/Program Files/Git/cmd/git.exe',
+  'C:/Users/user/Tools/git/cmd/git.exe',
+].filter(Boolean);
+const GIT = GIT_CANDIDATES.find((p) => { try { return existsSync(p); } catch { return false; } });
+if (!GIT) {
+  console.error('❌ 找不到 git.exe（試過：' + GIT_CANDIDATES.join(', ') + '）');
+  console.error('   可用環境變數 GIT_EXE 指定 git.exe 的完整路徑。');
+  process.exit(1);
+}
 const NODE = process.execPath;
 
 const args = process.argv.slice(2);
