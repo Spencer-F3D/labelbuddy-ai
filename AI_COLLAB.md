@@ -1235,3 +1235,16 @@ handler 簽名拿不到 URL → `worker.ts` 與 `server.ts` 都改成
 | `ARCHITECTURE.md` | 隱私架構、資料流（若存在） |
 | `UI_RULES.md` | 字級與版面規則（若存在） |
 | `scripts/` | 各種檢查腳本，**改完請跑對應的** |
+
+### 2026-11-27（16:30）桌機版面重做 + 安全修補 + README 全面重寫（commit 224b391，已 ship）
+
+**做了什麼**：
+1. **桌機版面重做（≥520px 移除模擬手機框）**：改為「頂部橫幅（col-span-2）+ 左側常駐側欄（240/248/304px 三級寬度）+ 置中內容（900px，≥1440 加寬 1120px）+ 底部操作列」的 grid。Drawer 同一 DOM 兼任手機抽屜與桌機側欄（`min-[520px]:static translate-x-0`），避免兩份側欄撞 `#menu-item-*` id 破壞自動化腳本。首頁／掃描／健康問答（有答案時）≥900px 分兩欄；卡片桌機柔化（細邊框+柔和陰影），手機保留粗藍邊。引導頁框化進手機格線語意層、捲動提示由 `fixed` 浮動鈕改為佔位底部條（不再壓免責聲明條文）。
+2. **安全修補**：`server/core.ts` 移除 `resolveClientKey`（前端自帶金鑰＝公開 AI 代理風險），`orderedProviders(hasImage)`；`worker.ts` CORS Allow-Headers 移除 `X-Gemini-Key`；`AndroidManifest.xml` `allowBackup=false`（病史不得進 Google 雲端備份，附註解）。三個殘留 overlay（ClearAllDataSection/CustomConditionDialog/DeveloperPanel）補 `min-[520px]:absolute`。
+3. **其他**：translations.ts 補英文拼接尾空格（scan.checking / history.modalTip1,2）；package.json 新增 `check:joins` 並納入 verify:all；build-apk.mjs 從 variables.gradle 讀 compileSdkVersion、SDK 候選路徑擴充；ship-all.mjs 的 git.exe 改候選清單（含 GIT_EXE）；**README.md 全面重寫 447 行 17 節**（全部以原始碼實測為準，清除 ling-3.0 舊模型鏈、API「無人呼叫」誤標、三個分頁等過時內容）。
+
+**為什麼**：使用者要求「移除模擬手機外框、改完整桌機版面並美化視覺」「修已知 bug／風險」「README 要與真實情況相符、要多詳細要多長」。
+
+**怎麼驗證**：`npm run verify:all` 13 關全綠；`check:layout` 剩 4 筆孤行（來源為雲端 AI 生成文案，非硬編碼，屬已知非阻塞項）；`measure:onboarding` 8 頁捲動提示全過；600/1024/1366/1440/1920 五種視窗零橫向溢出（CDP 實測）；`ship-all.mjs` 6 步全過，`check:consistency` **15 項全過**（GitHub=224b391、線上 bundle index-B0O8lf1V.js、APK 營養放大鏡_20261127.apk，指紋 224b391+8740b02a660a 三者一致）。
+
+**還沒做／有疑問**：健康問答語音輸入（Web Speech Recognition）仍未實作；端點無速率限制（靠快取+額度擋量）；`motion` 依賴未使用可移除；AI 生成文案在 360px 長者字級下的孤行未根治（需付費模型或 audit 白名單）。
