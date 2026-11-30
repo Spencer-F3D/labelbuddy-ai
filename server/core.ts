@@ -292,7 +292,19 @@ function orderedProviders(hasImage = false): ProviderName[] {
 }
 
 export function isValidKey(key: string): boolean {
-  return key.length > 15 && !key.includes('MY_GEMINI_API_KEY') && !key.includes('MY_OPENROUTER_API_KEY');
+  /**
+   * ⚠️ `MY_NVIDIA_API_KEY` 也要排除（2026-11-30）：
+   *    舊版只認得 Gemini / OpenRouter 兩個佔位符，
+   *    於是 `.env.example` 被整份複製、`NVIDIA_API_KEY=MY_NVIDIA_API_KEY`
+   *    原封不動留著時，這把「假鑰匙」會被當成有效金鑰選進候選供應商，
+   *    每次請求都先撞一次 401 才讓位 —— 白等一次往返。
+   */
+  return (
+    key.length > 15 &&
+    !key.includes('MY_GEMINI_API_KEY') &&
+    !key.includes('MY_OPENROUTER_API_KEY') &&
+    !key.includes('MY_NVIDIA_API_KEY')
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -603,15 +615,27 @@ async function callGemini(key: string, options: AiCallOptions): Promise<Provider
 
   const start = Date.now();
   try {
-    const res = await fetch(
-      `${GEMINI_BASE_URL}/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(key)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      }
-    );
+    /**
+     * ★ 2026-11-30（審查報告 LOW 群）：金鑰改放標頭，不要放查詢字串。
+     *
+     * 【原本的問題】
+     *   舊版是 `…:generateContent?key=<金鑰>`。查詢字串會出現在
+     *   **每一次的存取日誌、反向代理日誌、以及任何記錄 URL 的追蹤系統**裡 ——
+     *   金鑰就等於以明文長期躺在別人的硬碟上。
+     *   Google 官方支援 `x-goog-api-key` 標頭，功能完全等價。
+     *
+     * ⚠️ 這不是「金鑰洩漏」的完整解 —— 真正的防線是那把金鑰本身
+     *    沒有任何超出免費額度的權限，以及隨時可以輪替。
+     */
+    const res = await fetch(`${GEMINI_BASE_URL}/models/${GEMINI_MODEL}:generateContent`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': key,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
     const elapsed = Date.now() - start;
     const raw = await res.text();
 

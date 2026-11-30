@@ -39,13 +39,33 @@ const MAX_TRACKED_IPS = 2048;
  *   `/api/analyze-label`（它 spawn 自己的 server 子程序），預設上限會把
  *   那支檢查打掛。該腳本 spawn 時帶 `RATE_LIMIT_MAX: '0'`（0 = 不限流）。
  *   生產環境不設這個變數 → 走預設 10。
+ *
+ * ⚠️⚠️ `0`（關閉限流）**只在測試環境有效**（2026-11-30 修）。
+ *   【為什麼】這是生產安全閥，不是調參旋鈕。舊版只要環境變數寫成 0
+ *   （部署時打錯、複製了測試用的 `.env`、CI 變數外洩…）就會**靜默關閉**
+ *   整個 AI 端點的限流，而且完全沒有任何日誌或失敗訊號 ——
+ *   等於一個公開的免費 AI 代理，額度幾分鐘就被掃光。
+ *   現在：非測試環境給 0 → 忽略並在 console 留一行警告，仍走預設 10。
  */
+function isTestEnv(): boolean {
+  if (typeof process === 'undefined') return false; // Workers 環境沒有 process
+  return process.env?.NODE_ENV === 'test';
+}
+
 function envMax(): number | null {
   if (typeof process === 'undefined') return null; // Workers 環境沒有 process
   const raw = process.env?.RATE_LIMIT_MAX;
   if (raw === undefined || raw === '') return null;
   const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? n : null;
+  if (!Number.isFinite(n) || n < 0) return null;
+  if (n === 0) {
+    if (isTestEnv()) return 0;
+    console.warn(
+      '[LabelBuddy AI] 忽略 RATE_LIMIT_MAX=0（只有在 NODE_ENV=test 才允許關閉限流），改用預設值。'
+    );
+    return null;
+  }
+  return n;
 }
 
 const windows = new Map<string, number[]>();
@@ -138,18 +158,50 @@ export function isAiRoute(pathname: string): boolean {
 
 /**
  * 從請求抽出客戶端 IP 的識別字串。
- * ⚠️ 兩個平台都拿得到「某種來源識別」：
- *   - Express：`req.socket.remoteAddress`（轉接層傳進來）
- *   - Workers：`CF-Connecting-IP` 標頭（Cloudflare 永遠會填）
- * 都拿不到就回 'unknown' —— 意思是「所有人共用一個桶」。
- * 這是刻意保守：拿不到來源時寧可限得緊，也不要放任無限呼叫。
+ *
+ * ⚠️⚠️ 標頭是**客戶可控**的（2026-11-30 修）。
+ *
+ * 【舊行為為什麼會被繞過】
+ *   舊版先讀 `cf-connecting-ip`、再讀 `x-forwarded-for` 第一項。
+ *   這兩個標頭在「請求不是經過 Cloudflare 進來的」時候都**由客戶端自己填**：
+ *     curl /api/analyze-label -H 'CF-Connecting-IP: 1.2.3.4'
+ *   每次換一個值 → 每次都拿到全新的桶 → 限流形同不存在。
+ *   （Worker 部署在 Cloudflare 上時 `CF-Connecting-IP` 會被邊緣覆寫，
+ *     所以線上安全；但本機 `npm run dev` 與任何非 CF 反向代理部署沒有這層保護。）
+ *
+ * 【現在的規則】
+ *   - Express：只用 `socket.remoteAddress`（TCP 連線真實來源，客戶改不了）。
+ *     若確定跑在反向代理後面（要讀真實客戶 IP），請顯式設定
+ *     `TRUST_PROXY=1`，此時才採信 `x-forwarded-for` 第一項。
+ *   - Worker：`request.cf?.clientIp` 或邊緣覆寫過的 `CF-Connecting-IP`
+ *     （由 `worker.ts` 直接傳入，不從 headers 猜）。
+ *   都拿不到 → 回 `fallback`（'unknown'）＝ 所有人共用一個桶，寧可限得緊。
  */
 export function clientIpFrom(headers: Record<string, string | string[] | undefined>, fallback: string): string {
-  const cf = headers['cf-connecting-ip'];
-  if (typeof cf === 'string' && cf) return cf;
-  const forwarded = headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded) return forwarded.split(',')[0]!.trim();
+  /**
+   * 只有在明確宣告「我跑在反向代理後面」時才相信轉發標頭。
+   * 本機 dev、直接對外、CI 都不設 → 一律用 TCP 來源。
+   */
+  const trustProxy =
+    typeof process !== 'undefined' && /^(1|true|yes)$/i.test(process.env?.TRUST_PROXY ?? '');
+  if (trustProxy) {
+    const forwarded = headers['x-forwarded-for'];
+    const first = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+    if (typeof first === 'string' && first) return first.split(',')[0]!.trim();
+  }
   return fallback || 'unknown';
+}
+
+/**
+ * Worker 專用：從 Cloudflare 提供的可信來源取客戶 IP。
+ * `request.cf.clientIp` 由邊緣填入；`CF-Connecting-IP` 在 CF 上會被覆寫成真實來源。
+ * 兩者都沒有就回 'unknown'（共用桶）。
+ */
+export function cloudflareClientIp(cf: unknown, headerValue: string | null): string {
+  const fromCf = (cf as { clientIp?: unknown } | null | undefined)?.clientIp;
+  if (typeof fromCf === 'string' && fromCf) return fromCf;
+  if (typeof headerValue === 'string' && headerValue) return headerValue;
+  return 'unknown';
 }
 
 /** 429 回應的共用 JSON 結構（handlers 的 ApiResult 形狀）。 */

@@ -62,6 +62,34 @@ const PORT = Number(process.env.PORT) || 3000;
 app.use(express.json({ limit: '20mb' }));
 
 /**
+ * ★ 2026-11-30（審查報告 B10）：CORS 與預檢。
+ *
+ * 【為什麼本機也要有】
+ *   正式環境跑在 Cloudflare Worker（`worker.ts`），那裡本來就有這三段。
+ *   但本機 `npm run dev` 走的是 Express —— APK 從 `capacitor://localhost`
+ *   打 `http://<區網IP>:3000` 時，沒有這些標頭就會被瀏覽器擋掉。
+ *   於是出現「線上好好的、本機測不出來」的落差，只能靠部署後才發現。
+ *
+ * 【為什麼 `*` 是安全的】
+ *   與 `worker.ts` 的理由相同：這個 API 不使用 cookie、不接受憑證，
+ *   所有輸入都來自請求本身。真正的防線是速率限制與輸入上限。
+ */
+const CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Max-Age': '86400',
+};
+app.use((req, res, next) => {
+  res.set(CORS_HEADERS);
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
+/**
  * 注入平台相依能力。
  *
  * 這裡提供伺服器端 OCR —— 只有 Node 環境有 tesseract.js 與 fs。

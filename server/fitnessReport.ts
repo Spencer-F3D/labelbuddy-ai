@@ -27,6 +27,8 @@
  * ------------------------------------------------------------------------- */
 
 import { callNvidiaNim, type ApiResult } from './core';
+// ★ 2026-11-30（審查報告 B9）：使用者輸入的長度上限，與 handles.ts 用同一套。
+import { checkLength, lengthViolationResponse } from './inputLimits';
 
 export interface FitnessReportInput {
   language?: 'zh-TW' | 'en';
@@ -234,7 +236,33 @@ export async function handleFitnessReport(
   _headers: Headers
 ): Promise<ApiResult> {
   try {
-    const report = await generateFitnessReport((body || {}) as FitnessReportInput);
+    /**
+     * ★ 2026-11-30（審查報告 B9）：使用者輸入的長度上限。
+     *
+     * 【這裡的輸入是什麼】
+     *   `goal` 是使用者在設定頁自由打的目標（例如「想練壯一點」），
+     *   `exercises` 是他做過的動作名稱。兩者都會原封不動進提示詞
+     *   （`goal` 進 JSON 的值、`exercises` 進陣列）。
+     *
+     * 【為什麼只驗長度、不驗格式】
+     *   這一條路徑的輸出**不會**被當成醫療建議顯示（`buildSystemInstruction`
+     *   明令只做紀錄分析），所以注入的危害比其他端點低；真正要擋的是
+     *   「塞幾萬字進來燒額度」。`exercises` 已經 `.slice(0, 8)` 限制數量，
+     *   這裡補單項長度。
+     */
+    const raw = (body || {}) as FitnessReportInput;
+    const violations = [
+      checkLength('goal', typeof raw.goal === 'string' ? raw.goal : '', 200),
+      ...(Array.isArray(raw.exercises)
+        ? raw.exercises.map((e, i) => checkLength(`exercises[${i}]`, String(e ?? ''), 40))
+        : []),
+    ].filter((v): v is NonNullable<typeof v> => v !== null);
+    if (violations.length > 0) {
+      const { status, json } = lengthViolationResponse(violations[0]);
+      return { status, json };
+    }
+
+    const report = await generateFitnessReport(raw);
     return { status: 200, json: { success: true, data: report } };
   } catch (e: any) {
     // 理論上 generateFitnessReport 不會拋（內部已包離線備援），

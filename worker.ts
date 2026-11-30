@@ -43,7 +43,7 @@ import { makeQuizBankStore, type KvLike } from './server/quizBank';
  */
 import {
   checkRateLimit,
-  clientIpFrom,
+  cloudflareClientIp,
   isAiRoute,
   rateLimitResult,
 } from './server/rateLimit';
@@ -168,11 +168,16 @@ export default {
        * 【isolate 重置】Worker 的 module 層狀態會隨 isolate 重建而清空 ——
        *   限流是防濫用的粗閘，不是計費機制，可接受（真正守額度的是 core.ts 的 DAILY_QUOTA）。
        *
-       * 【IP 來源】Cloudflare 對每個請求都會填 `CF-Connecting-IP`；
-       *   拿不到時 fallback 'unknown' = 所有人共用一個桶（刻意保守）。
+       * 【IP 來源】改用 `request.cf.clientIp`（邊緣提供、客戶改不了），
+       *   退回邊緣覆寫過的 `CF-Connecting-IP`。**不要**讀 `x-forwarded-for` ——
+       *   在 Worker 上那個標頭仍可能是客戶端自己帶進來的（2026-11-30 修）。
+       *   兩者都沒有 → 'unknown' = 所有人共用一個桶（刻意保守）。
        */
       if (isAiRoute(url.pathname)) {
-        const ip = clientIpFrom(Object.fromEntries(request.headers), 'unknown');
+        const ip = cloudflareClientIp(
+          (request as { cf?: unknown }).cf,
+          request.headers.get('cf-connecting-ip')
+        );
         const limit = checkRateLimit(ip);
         if (!limit.allowed) {
           const blocked = rateLimitResult(limit.retryAfterSec);

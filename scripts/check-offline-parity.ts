@@ -261,12 +261,17 @@ const DATA_FIELDS = [
           PORT: String(PORT),
           NODE_ENV: 'production',
           /**
-           * ★ 2026-11-28：這支檢查要對測試伺服器連打 32 次
-           *   `/api/analyze-label`，而 server 現在有 per-IP 速率限制（10 次/分鐘）。
-           *   `RATE_LIMIT_MAX=0` 關掉限流 —— 檢查腳本不是濫用者，
-           *   限流的驗證另有手動測試（連打 13 次確認第 6 次起回 429）。
+           * ★ 2026-11-28：這支檢查要對測試伺服器連打 32 組
+           *   `/api/analyze-label`，而 server 現在有 per-IP 速率限制（預設 10 次/分鐘）。
+           *
+           * ★ 2026-11-30 修正：原本這裡帶 `RATE_LIMIT_MAX=0` 想「關掉限流」，
+           *   但那正是審查報告 B8 指出的漏洞 —— 生產環境只要環境變數被寫成 0
+           *   就靜默關閉所有 AI 端點的限流。修法有兩層：
+           *     ① `server/rateLimit.ts` 不再接受 0（一律忽略並警告）
+           *     ② 這裡改成**把上限調高**，而不是關掉 —— 檢查腳本需要的是
+           *        「32 次不會被擋」，不是「沒有防護」。200 足夠且不開後門。
            */
-          RATE_LIMIT_MAX: '0',
+          RATE_LIMIT_MAX: '200',
         },
         stdio: 'ignore'
       }
