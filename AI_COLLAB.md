@@ -1264,7 +1264,7 @@ handler 簽名拿不到 URL → `worker.ts` 與 `server.ts` 都改成
 
 **還沒做／有疑問**：`motion` 依賴未使用可移除；AI 生成文案 360px 孤行未根治；限流狀態在記憶體（Worker isolate 重啟重置，粗閘可接受）；`qa.voiceUnsupported` 目前無使用點（不支援時按鈕整個不渲染）——若要讓長者知道「為什麼沒有麥克鈕」可改為顯示該訊息。
 
-### 2026-11-30（15:05）版本号单一来源 V1.0.0 + 文件批次（批次 C）
+### 2026-11-30（15:15）版本号单一来源 V1.0.0 + 文件批次（commit da3e8bd，已 ship）
 
 **做了什麼**：
 1. **版本號統一（`version.properties` 為唯一來源）**：新建根目錄 `version.properties`（`VERSION_NAME=1.0.0`、`VERSION_CODE=1`）。三個地方改成從它派生 —— `package.json` 的 `version`、`android/app/build.gradle` 的 `versionName`/`versionCode`（gradle 直接讀 `../version.properties`，讀不到就 `throw GradleException`，**刻意不退回預設值**）、HTML 的 `<meta name="x-app-version" content="V1.0.0">`（`vite.config.ts` 新增 `appVersionPlugin`）。原本 `package.json` 寫 `0.1.0`、gradle 寫 `1.0`、App 內完全看不到，三處互相矛盾。
@@ -1275,6 +1275,6 @@ handler 簽名拿不到 URL → `worker.ts` 與 `server.ts` 都改成
 
 **為什麼**：使用者要求「版本名稱統一改為 Vx.x.x 格式」，並且要能回答「我手機上裝的是哪一版」——原本只能靠 APK 檔名日期猜，而檔名日期是**建置日**不是版本（同一天 build 兩次檔名一樣、不同天 build 同一個 commit 檔名不同）。
 
-**怎麼驗證**：`npx tsc --noEmit` 綠燈；`npm run verify:all` **19 項失敗 0**（含新增 check:version 10/10）；`npx vite build` 後 `dist/index.html` 同時有 `x-build-id` 與 `x-app-version content="V1.0.0"`；dev server 實測（PORT=3123）回應 HTML 同樣帶 `x-app-version="V1.0.0"`（證明非 build-only）。
+**怎麼驗證**：`npx tsc --noEmit` 綠燈；`npm run verify:all` **19 項失敗 0**（含新增 check:version 10/10）；`npx vite build` 後 `dist/index.html` 同時有 `x-build-id` 與 `x-app-version content="V1.0.0"`；dev server 實測（PORT=3123）回應 HTML 同樣帶 `x-app-version="V1.0.0"`（證明非 build-only）；`node scripts/ship-all.mjs` 六步全過，`check:consistency` **18 項全過**（GitHub=da3e8bd、線上 bundle `index-nOtOBJzw.js`、APK 營養放大鏡_20261130.apk，指紋 `da3e8bd+1839199eccbb` 三者一致，版本號三處皆 `V1.0.0`）。
 
 **還沒做／有疑問**：APK 檔名刻意**沒有**改成 Vx.x.x —— `build-apk.mjs` 的 `cleanOldApks()` 與 `check-consistency.ts` 的 `APK_PATTERNS` 都依賴 `營養放大鏡_YYYYMMDD.apk` 這個模式，改名會讓舊 APK 不再被清、終檢找不到產物；版本改由面板與 HTML meta 呈現。若真要檔名帶版本，需同時改這三處並處理「同一天多版」的清理語意。
