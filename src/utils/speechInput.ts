@@ -101,6 +101,15 @@ export function startSpeechInput(options: StartSpeechInputOptions): SpeechInputH
     else if (interim) options.onInterim(interim.trim());
   };
 
+  /**
+   * ⚠️ 這裡**刻意不呼叫** `onEnd`（2026-11-30 覆核審查報告後決定）。
+   *   Web Speech API 的規範保證 `error` 之後一定接著觸發 `end`，
+   *   所以在 `onerror` 裡再呼叫一次 `onEnd` 會讓呼叫端收到**兩次**結束通知。
+   *   現在 `HealthQASection` 的兩個 handler 都是冪等的（都只 `setListening(false)`），
+   *   所以重複呼叫不會壞；但那只是「剛好安全」，不該把重複通知寫成合約。
+   *   → 真正需要補的是**同步拋錯**那條路徑（見下面的 catch），
+   *     因為它根本不會有 `end` 事件。
+   */
   recognition.onerror = (event: any) => {
     options.onError(event?.error ?? 'unknown');
   };
@@ -112,8 +121,26 @@ export function startSpeechInput(options: StartSpeechInputOptions): SpeechInputH
   try {
     recognition.start();
   } catch {
-    // start() 在重複啟動等邊界情況會同步拋錯；對使用者而言就是「這次沒聽成」
+    /**
+     * ★ 2026-11-30（審查報告 LOW）：同步拋錯時**也要呼叫 `onEnd`**。
+     *
+     * 【為什麼】
+     *   呼叫端的合約是「`onError` 之後一定會有 `onEnd`」——
+     *   `HealthQASection` 就是靠 `onEnd` 把 `listening` 收回 false。
+     *   舊版這裡只呼叫 `onError` 就 `return null`，於是：
+     *     · `start()` 同步拋錯（重複啟動、或瀏覽器拒絕）
+     *     · 呼叫端收到錯誤 → 設定了錯誤訊息
+     *     · 但 `listening` 永遠停在 true，麥克鈕一直顯示「正在聽您說話…」
+     *       （因為它是在 `startSpeechInput` 回傳後 `setListening(true)`）
+     *   目前 `HealthQASection` 的 `onError` 剛好也做了 `setListening(false)`，
+     *   所以症狀被壓住了 —— 但這是**呼叫端的巧合補救，不是模組的保證**。
+     *   任何未來的呼叫端只要忘了在 onError 收狀態，就會卡住。
+     *
+     *   這裡補上 `onEnd()`，讓「開始失敗」與「正常結束」對呼叫端而言
+     *   走同一條收尾路徑。（順序：先報錯，再結束。）
+     */
     options.onError('start-failed');
+    options.onEnd();
     return null;
   }
 

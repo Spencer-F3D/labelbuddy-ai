@@ -154,11 +154,14 @@ function route(handler: (body: any, headers: Headers, deps: CoreDeps) => Promise
        * ⚠️ 這一行必須與 `worker.ts` 的 `fetch` 做**完全一樣的事**。
        *    兩邊不一致的話，同一支 handler 在本機與線上行為不同 ——
        *    那是最難查的一種 bug（本機全綠、上線才壞）。
+       *
+       * ★ 2026-11-30（審查報告 B10）：原本這裡還把 `req.body` 併進來，
+       *   但 Worker 端 GET **只讀查詢參數**（`Object.fromEntries(url.searchParams)`）。
+       *   同一支 `GET /api/quiz-bank?since=1` 在本機與線上因此可能拿到不同的
+       *   `since` —— 正是上面那句警告說的那種 bug。現在兩邊都只讀查詢參數。
        */
       const body =
-        req.method === 'GET'
-          ? { ...(req.query as Record<string, unknown>), ...(req.body ?? {}) }
-          : platformReq.body;
+        req.method === 'GET' ? (req.query as Record<string, unknown>) : platformReq.body;
       const result = await handler(body, toHeaders(platformReq.headers), deps);
       res.status(result.status).json(result.json);
     } catch (error) {
@@ -183,6 +186,49 @@ app.get('/api/privacy', route(handlePrivacy));
 app.get('/api/ai-status', route(handleAiStatus));
 app.get('/api/health', route(handleHealth));
 
+/**
+ * ★ 2026-11-30（審查報告 B10）：`/api/*` 打到不存在的路徑 → JSON 404、
+ *   路徑對但方法錯 → JSON 405。
+ *
+ * 【為什麼需要】
+ *   原本沒有這個 handler，於是 `GET /api/typo` 會落到下面的 `app.get('*')`，
+ *   回一份 **HTML 首頁**。前端 `response.json()` 當場拋錯，
+ *   使用者看到的是「系統忙碌中」；除錯時看到一堆 HTML 也很難判斷是打錯路徑。
+ *
+ * 【為什麼方法錯也要分開】
+ *   Worker 端的 `ROUTES` 表本來就會回 405 + JSON（見 `worker.ts`）。
+ *   本機若回 404，同一支客戶端在本機與線上會拿到不同的錯誤語意 ——
+ *   又是一個「本機對、線上錯」的來源。這張表刻意與 `worker.ts` 的
+ *   `ROUTES` 保持一致。
+ */
+const API_METHODS: Record<string, string> = {
+  '/api/analyze-label': 'POST',
+  '/api/analyze-indicators': 'POST',
+  '/api/ask-health-question': 'POST',
+  '/api/fitness-report': 'POST',
+  '/api/quiz-question': 'POST',
+  '/api/quiz-bank': 'GET',
+  '/api/privacy': 'GET',
+  '/api/ai-status': 'GET',
+  '/api/health': 'GET',
+};
+app.use('/api', (req, res) => {
+  // `req.path` 在 app.use('/api') 內是「去掉 /api 之後」的路徑，這裡用 originalUrl 還原
+  const exactPath = req.originalUrl.split('?')[0];
+  const expected = API_METHODS[exactPath];
+  if (expected) {
+    res.status(405).json({
+      error: 'METHOD_NOT_ALLOWED',
+      message: `此端點只接受 ${expected}。`,
+    });
+    return;
+  }
+  res.status(404).json({
+    error: 'NOT_FOUND',
+    message: `找不到 API 路徑 ${req.method} ${exactPath}。`,
+  });
+});
+
 // 整合 Vite 中介軟體 (開發與生產模式)
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
@@ -194,7 +240,20 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    /**
+     * ★ 2026-11-30（審查報告 B10）：SPA fallback 只對「看起來像頁面」的路徑做。
+     *
+     * 【原本的問題】
+     *   `app.get('*')` 對任何路徑都回 index.html —— 包含 `/assets/index-abc.js`
+     *   這種**真的不存在**的靜態檔。於是前端拿到一份 HTML 當 JavaScript 執行，
+     *   錯誤訊息莫名其妙（「Unexpected token '<'」），而且瀏覽器會快取那份 HTML。
+     *   `worker.ts` 早就這樣判斷了（`/\\.[a-z0-9]+$/i`），這裡補上同一條規則。
+     */
+    app.get('*', (req, res) => {
+      if (/\.[a-z0-9]+$/i.test(req.path)) {
+        res.status(404).type('text/plain').send('Not found');
+        return;
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

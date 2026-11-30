@@ -264,8 +264,8 @@ const zhTW = {
         那是可被實測推翻的敘述 → 先改成「不送到 AI 供應商」。
      ② 同日稍後把規則引擎搬到裝置上 → 這個模式**真的零網路請求**了。
      → 現在可以直接說「完全不上網」，因為它已經是事實。 */
-  'mode.localOnlyNote': '完全不上網，斷網也能用。最快也最私密，但建議比較簡單。',
-  'mode.localOnlyData': '完全不上網（文字在這支手機上判斷）',
+  'mode.localOnlyNote': '不上傳任何資料，斷網也能用。第一次使用需要下載一次約 6 MB 的辨識引擎（只下載、不上傳）。最快也最私密，但建議比較簡單。',
+  'mode.localOnlyData': '不上傳任何資料（文字在這支手機上判斷）',
   'mode.changeLater': '之後可以在設定裡隨時改，不用重來。',
   'mode.savedVoice': '已切換為「{mode}」',
   'mode.currentLabel': '目前的方式',
@@ -305,6 +305,7 @@ const zhTW = {
   'dev.speechNone': '此裝置不支援',
   'dev.localOcr': '本機 OCR',
   'dev.ocrLoaded': '引擎已載入',
+  'dev.ocrLoading': '引擎載入中…',
   'dev.ocrNotLoaded': '尚未載入',
   'dev.ocrLast': '上次 OCR 結果',
   'dev.analyzeMode': '分析模式',
@@ -315,7 +316,7 @@ const zhTW = {
   'dev.loading': '載入中…',
   'dev.cannotReach': '連不上 /api/ai-status',
   // ★ 2026-10-07：「只在本機」不查雲端狀態（那個模式零網路請求）。
-  'dev.localOnlyNote': '「只在本機」模式不查雲端狀態 —— 這個模式不會發出任何網路請求。',
+  'dev.localOnlyNote': '「只在本機」模式不查雲端狀態 —— 這個模式不上傳任何資料（首次仍需下載 OCR 引擎）。',
   'dev.rawTitle': '上次標籤原文',
   'dev.rawOcr': '本機 OCR 讀到的原始文字',
   'dev.rawAi': 'AI 回傳的原始內容',
@@ -351,6 +352,8 @@ const zhTW = {
   'settings.sound.noVoiceShort': '沒有這個語言的語音',
   'settings.sound.sentOk': '已送出朗讀',
   'settings.sound.sentNo': '沒有送出',
+  /* ★ 2026-11-30：空字不再沿用上一輪的診斷（B5）。 */
+  'settings.sound.emptyText': '沒有文字可以朗讀（上一次的結果不是這一次的）',
   'settings.sound.blocked': '被瀏覽器擋下（請先點一下畫面再試）',
   'settings.sound.unsupportedShort': '這個環境不支援',
   'settings.sound.voiceLangDesc': '這三個是「唸出來的語言」，跟畫面上的文字語言無關。',
@@ -539,7 +542,7 @@ const zhTW = {
   'legal.privacy.title': '私隱條款',
   /* ★ 2026-10-07：「只在本機」現在真的零網路請求（規則引擎搬到裝置上了），
      所以這條可以寫得比以前強 —— 而且是可以當場實測的。 */
-  'legal.privacy.1': '照片會不會離開裝置，取決於你在上面選的分析模式 —— 每一個模式都寫明了「什麼會離開手機」。選「只在本機」時，App 完全不發出網路請求，開飛航模式也能用。',
+  'legal.privacy.1': '照片會不會離開裝置，取決於你在上面選的分析模式 —— 每一個模式都寫明了「什麼會離開手機」。選「只在本機」時，App 不會上傳任何資料，開飛航模式也能用（辨識引擎是打包在 App 內的靜態資源，第一次使用會下載一次，之後可完全離線）。',
   'legal.privacy.2': '伺服器不保存任何照片：不落地儲存、不寫入資料庫，處理完就丟棄。',
   /* ★ 2026-10-07 首次修正：原本寫「把標籤內容與慢性病史送去判斷」——
      提示詞現在送的是「要盯緊的成分」（見 conditionNutrients.ts）。
@@ -696,6 +699,9 @@ const zhTW = {
   'loading.typical': '通常需要 5 到 10 秒',
   'loading.waited': '（已等 {n} 秒）',
   'loading.privacyBadge': '照片不會離開這支手機',
+  /* ★ 2026-11-30：cloud_image 上傳失敗自動降級時，照片其實**已經送出過**，
+     不能再掛「照片不會離開這支手機」的綠框（那是錯的）。 */
+  'loading.downgradedBadge': '這次沒有送出去 —— 改用本機辨識，照片留在手機上',
   'loading.signalTitle': '保持網路',
   'loading.signalSpeech': '🔊 語音：「正在為您分析」',
 
@@ -1085,8 +1091,8 @@ const en: Record<TranslationKey, string> = {
   'mode.cloudTextData': 'Uploads: text + what to watch',
   'mode.localOnly': 'On-device only',
   // ★ 2026-10-07: this is now literally true — the mode makes no network requests at all.
-  'mode.localOnlyNote': 'No internet at all — works offline. Fastest and most private, but simpler advice.',
-  'mode.localOnlyData': 'No network requests (text is judged on this phone)',
+  'mode.localOnlyNote': 'Nothing is uploaded and it works offline. The first run downloads a ~6 MB reading engine once (download only). Fastest and most private, but simpler advice.',
+  'mode.localOnlyData': 'Nothing is uploaded (text is judged on this phone)',
   'mode.changeLater': 'You can change this in Settings later — no need to start over.',
   'mode.savedVoice': 'Switched to {mode}',
   'mode.currentLabel': 'Current mode',
@@ -1120,6 +1126,7 @@ const en: Record<TranslationKey, string> = {
   'dev.speechNone': 'unsupported on this device',
   'dev.localOcr': 'Local OCR',
   'dev.ocrLoaded': 'engine loaded',
+  'dev.ocrLoading': 'engine loading…',
   'dev.ocrNotLoaded': 'not loaded yet',
   'dev.ocrLast': 'Last OCR result',
   'dev.analyzeMode': 'Mode',
@@ -1130,7 +1137,7 @@ const en: Record<TranslationKey, string> = {
   'dev.loading': 'Loading…',
   'dev.cannotReach': 'Cannot reach /api/ai-status',
   // ★ 2026-10-07：On-device mode makes no network requests at all.
-  'dev.localOnlyNote': 'On-device mode does not check cloud status — it makes no network requests at all.',
+  'dev.localOnlyNote': 'On-device mode does not check cloud status — it uploads nothing (the OCR engine is still downloaded once).',
   'dev.rawTitle': 'Last label raw text',
   'dev.rawOcr': 'Raw text from on-device OCR',
   'dev.rawAi': 'Raw AI response',
@@ -1162,6 +1169,8 @@ const en: Record<TranslationKey, string> = {
   'settings.sound.noVoiceShort': 'no voice for this language',
   'settings.sound.sentOk': 'sent',
   'settings.sound.sentNo': 'not sent',
+  // ★ 2026-11-30: empty text no longer reuses the previous run's diagnostic (B5).
+  'settings.sound.emptyText': 'nothing to read out (this is not the previous result)',
   'settings.sound.blocked': 'blocked by the browser (tap the page first, then retry)',
   'settings.sound.unsupportedShort': 'not supported here',
   'settings.sound.voiceLangDesc': 'These three are the spoken language, independent of the on-screen text language.',
@@ -1313,10 +1322,13 @@ const en: Record<TranslationKey, string> = {
    * ⚠️ Deliberately 12px — the only exception to the 16px font-size floor.
    *    See the header comment in src/components/LegalNotice.tsx. */
   'legal.privacy.title': 'Privacy notice',
-  // ★ 2026-10-07: on-device mode now makes no network requests at all (the rule
-  //   engine runs in the browser), so this claim is testable on the spot.
+  // ★ 2026-10-07: on-device mode runs the rule engine in the browser, so the
+  //   "nothing is uploaded" claim is testable on the spot.
+  //   ★ 2026-11-30: softened "no network requests at all" \u2014 the OCR engine
+  //   assets (~6 MB) are still downloaded once on first use. The claim that
+  //   matters (nothing is uploaded) stays strict.
   'legal.privacy.1':
-    'Whether your photo leaves the phone depends on the analysis mode you choose above \u2014 each mode states exactly what leaves your phone. In On-device mode the app makes no network requests at all, so it also works in flight mode.',
+    'Whether your photo leaves the phone depends on the analysis mode you choose above \u2014 each mode states exactly what leaves your phone. In On-device mode nothing is uploaded and it also works in flight mode (the reading engine ships with the app and is downloaded once, then cached).',
   'legal.privacy.2':
     'The server never stores photos: no disk, no database, discarded after processing.',
   // ★ 2026-10-07: the cloud prompt carries ingredient constraints, not diagnoses.
@@ -1470,6 +1482,8 @@ const en: Record<TranslationKey, string> = {
   'loading.typical': 'Usually takes 5 to 10 seconds',
   'loading.waited': '(waited {n}s)',
   'loading.privacyBadge': 'The photo never leaves this phone',
+  /* ★ 2026-11-30: shown when cloud upload failed and we fell back to on-device OCR. */
+  'loading.downgradedBadge': 'Not sent this time — reading it on the phone instead',
   'loading.signalTitle': 'Stay connected',
   'loading.signalSpeech': '🔊 Voice: "Analysing for you"',
 

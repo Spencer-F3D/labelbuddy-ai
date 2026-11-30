@@ -71,6 +71,16 @@ export interface TTSOptions {
   onStart?: () => void;
   onEnd?: () => void;
   onError?: (error: any) => void;
+  /**
+   * 「送出去了、沒報錯、但 1.5 秒內完全沒出聲」時回呼（2026-11-30 新增）。
+   *
+   * 【為什麼不重用 onError】Web Speech API 的 `'silent'` 有很大機率只是
+   *   **網路語音還沒抓好**（會慢，但終究會出聲）。若走 `onError`，
+   *   畫面上會跳一個「朗讀失敗」的假警報 —— 本專案踩過這個坑，所以
+   *   刻意分成兩個回呼：`onSilent` 讓呼叫端把 UI 收回「可按」狀態，
+   *   `onError` 仍然只留給真正的錯誤。
+   */
+  onSilent?: () => void;
 }
 
 /**
@@ -238,7 +248,7 @@ export interface TtsDiagnostic {
    * ⚠️ 本專案紅線：**UI 有 if/else 的值，都要確認每個值真有生產者。**
    *    這一條正是那條紅線的反面教材（型別有值、沒有生產者、UI 還寫了分支）。
    */
-  outcome: 'started' | 'blocked' | 'unsupported' | 'disabled' | 'no-voice' | 'silent' | 'pending';
+  outcome: 'started' | 'blocked' | 'unsupported' | 'disabled' | 'no-voice' | 'silent' | 'empty' | 'pending';
   /** 錯誤原文（如果有的話） */
   error: string | null;
 }
@@ -250,6 +260,27 @@ let lastDiagnostic: TtsDiagnostic = {
   outcome: 'pending',
   error: null,
 };
+
+/**
+ * 每次呼叫 `speakText` 就 +1 的序號（2026-11-30）。
+ *
+ * 【為什麼需要】
+ *   `lastDiagnostic` 是**模組層的單一物件** —— 任何一次朗讀都會覆寫它。
+ *   於是「延遲讀診斷」的呼叫端（`App.tsx` 的 1.8 秒 timer）無法分辨
+ *   讀到的是**自己這次**的結果，還是這 1.8 秒內別人朗讀留下的結果。
+ *   兩種誤判都發生過：
+ *     · 別人的 silent 被算到自己頭上 → 明明有出聲卻顯示「沒有聲音」
+ *     · 自己的 silent 被別人後來的 started 蓋掉 → 靜悄悄卻顯示「正在朗讀」
+ *
+ *   有了序號，呼叫端可以「先記序號 → 稍後比對」，
+ *   序號一變就代表這份診斷不是自己的，直接不做判斷。
+ *   寧可不報，也不報錯的。
+ */
+let diagnosticSeq = 0;
+
+export function getTtsSequence(): number {
+  return diagnosticSeq;
+}
 
 export function getLastTtsDiagnostic(): TtsDiagnostic {
   return lastDiagnostic;
@@ -431,6 +462,17 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
  *   → 用這個旗標讓 `isSpeaking()` 有合理的行為。
  */
 let nativeSpeaking = false;
+/**
+ * 原生朗讀的世代號（2026-11-30）。
+ *
+ * 【為什麼需要】`speakNative` 的收尾是靠「估時 timer」把旗標關掉
+ *   （外掛沒有「唸完」的回呼）。但連續朗讀時，**第一段的 timer 會在
+ *   第二段唸到一半時到期**，把 `nativeSpeaking` 設回 false ——
+ *   於是 `isSpeaking()` 說「沒在唸」，UI 回到「朗讀」按鈕，
+ *   聲音卻還在出。使用者按下去就變成兩段聲音打架。
+ *   → 每次朗讀領一個號碼，timer 到期時只有「自己還是最新那一段」才准關旗標。
+ */
+let nativeGeneration = 0;
 
 async function speakNative(
   text: string,
@@ -439,6 +481,7 @@ async function speakNative(
   pitch: number,
   volume: number
 ): Promise<void> {
+  const myGeneration = ++nativeGeneration;
   nativeSpeaking = true;
   try {
     await TextToSpeech.stop().catch(() => undefined);
@@ -456,7 +499,11 @@ async function speakNative(
     // （中文約每秒 4～5 字；速率 0.88 再打個折）
     const estimatedMs = Math.max(1200, (text.length / 4.2 / Math.max(rate, 0.3)) * 1000);
     setTimeout(() => {
-      nativeSpeaking = false;
+      /**
+       * 只有「自己仍是最新那一段」才准關旗標（2026-11-30）。
+       * 否則連續朗讀時，上一段的 timer 會在下一段唸到一半時把旗標關掉。
+       */
+      if (myGeneration === nativeGeneration) nativeSpeaking = false;
     }, estimatedMs);
   }
 }
@@ -507,6 +554,16 @@ function resolveLanguageForText(text: string, preferred: TTSLanguage, uiLanguage
 
 export function speakText(text: string, options: TTSOptions = {}): boolean {
   /**
+   * ★ 每次呼叫先遞增序號（2026-11-30）。
+   *
+   *   放在**最前面**、包含所有提早 return 的分支（未啟用語音、空字），
+   *   因為那些分支同樣會覆寫 `lastDiagnostic` —— 如果只在真正送出時遞增，
+   *   「上一次朗讀還沒出聲、這次呼叫因為空字直接 return」的情況下，
+   *   序號不變，延遲讀診斷的呼叫端就會把上一次的結果當成這一次的。
+   */
+  diagnosticSeq += 1;
+
+  /**
    * ★★ 第一道關卡：使用者關掉了語音就直接結束。
    *    這是**唯一**該擋掉的地方 —— 設 volume 0 不算關閉（見檔頭說明）。
    */
@@ -516,6 +573,13 @@ export function speakText(text: string, options: TTSOptions = {}): boolean {
   }
 
   if (!text || text.trim() === '') {
+    /**
+     * ★ 2026-11-30：空字也要留診斷。
+     *   舊版直接 `return false`，`lastDiagnostic` 停在上一輪的值 ——
+     *   設定頁會顯示**上一次**的結果（例如「已送出朗讀」），
+     *   使用者按了試聽沒聲音，看到的卻是上一次的成功訊息。
+     */
+    lastDiagnostic = { sent: false, lang: null, voiceName: null, outcome: 'empty', error: 'empty-text' };
     return false;
   }
 
@@ -539,13 +603,29 @@ export function speakText(text: string, options: TTSOptions = {}): boolean {
   if (isNativeTts()) {
     // 第一次朗讀時背景補上語音索引（不阻塞這次朗讀）
     if (!nativeVoiceIndex) void loadNativeVoices();
-    lastDiagnostic = { sent: true, lang: preferLanguage, voiceName: 'native', outcome: 'started', error: null };
-    options.onStart?.();
-    void speakNative(text, preferLanguage, rate, pitch, volume).catch((err) => {
-      nativeSpeaking = false;
-      lastDiagnostic = { sent: true, lang: preferLanguage, voiceName: 'native', outcome: 'unsupported', error: String(err) };
-      options.onError?.(err);
-    });
+    /**
+     * ★★ 2026-11-30：**等外掛真的把 `speak()` 接下來，才標 `'started'`。**
+     *
+     * 【為什麼】舊版在這裡就寫 `outcome: 'started'` 並呼叫 `options.onStart()`，
+     *   但那時 `TextToSpeech.speak()` 根本還沒被呼叫（它在下面才 await）——
+     *   外掛不存在、權限被拒、或裝置根本沒有裝 TTS 引擎時，這段程式照樣宣告
+     *   「已送出朗讀」，設定頁與 UI 全部亮綠燈，長者卻一個字都聽不到。
+     *   **訊息與事實相反，而且沒有任何紅燈** —— 與 `'no-voice'` 那次是同一類錯誤。
+     *
+     * 【為什麼可以搬到 await 之後】外掛的 `speak()` 在**開始朗讀時就 resolve**
+     *   （不是唸完才 resolve，見 `nativeSpeaking` 的說明）—— 正好就是
+     *   「現在真的開始出聲了」這個時機點。
+     */
+    void speakNative(text, preferLanguage, rate, pitch, volume)
+      .then(() => {
+        lastDiagnostic = { sent: true, lang: preferLanguage, voiceName: 'native', outcome: 'started', error: null };
+        options.onStart?.();
+      })
+      .catch((err) => {
+        nativeSpeaking = false;
+        lastDiagnostic = { sent: true, lang: preferLanguage, voiceName: 'native', outcome: 'unsupported', error: String(err) };
+        options.onError?.(err);
+      });
     return true;
   }
 
@@ -691,6 +771,13 @@ export function speakText(text: string, options: TTSOptions = {}): boolean {
       silentWatchdogId = setTimeout(() => {
         if (!started) {
           lastDiagnostic = { ...lastDiagnostic, outcome: 'silent' };
+          /**
+           * ★ 2026-11-30：也要通知呼叫端（見 `onSilent` 的說明）。
+           *   只改診斷的話，UI 仍停在「朗讀中」——設定頁說「沒出聲」、
+           *   按鈕卻說「正在念」，兩個畫面互相矛盾。
+           *   ⚠️ 仍然**不呼叫 `onError`**（可能只是網路語音慢，不是真錯）。
+           */
+          options.onSilent?.();
         }
       }, SILENT_WATCHDOG_MS);
     } catch (e) {
@@ -706,6 +793,14 @@ export function speakText(text: string, options: TTSOptions = {}): boolean {
  */
 export function stopSpeech(): void {
   if (isNativeTts()) {
+    /**
+     * 停止時把世代號推進一格（2026-11-30）。
+     * 這樣「暫停前那一段」的估時 timer 到期時就不會再動旗標 ——
+     * 否則停掉朗讀後過幾秒，舊 timer 又把 `nativeSpeaking` 設成 false
+     * （事實上也已經是 false，無害），但若使用者立刻重新朗讀，
+     * 舊 timer 會把**新那一段**的旗標關掉。
+     */
+    nativeGeneration += 1;
     nativeSpeaking = false;
     void TextToSpeech.stop().catch(() => undefined);
     return;

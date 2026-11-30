@@ -34,7 +34,7 @@ import { X, RefreshCw, Cpu, Server, Activity, Smartphone, Globe } from 'lucide-r
 import { apiUrl } from '../utils/apiBase';
 import { useI18n } from '../i18n/I18nContext';
 import { isNativeTts, canSpeak } from '../utils/tts';
-import { isBrowserOcrReady, getLastOcrDiagnostics } from '../ocr/ocrBrowser';
+import { getBrowserOcrState, getLastOcrDiagnostics } from '../ocr/ocrBrowser';
 
 /**
  * 讀取「執行中的這一份」的建置指紋。
@@ -143,8 +143,26 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
 
   useEffect(() => {
     void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    /**
+     * ★ 2026-11-30（審查報告「待驗證群」）：依賴改成 `[isLocalOnly]`。
+     *
+     * 【原本的 bug】
+     *   舊版依賴是空陣列（還加了 eslint-disable 把規則關掉）。
+     *   `load()` 在 mount 那一刻把 `isLocalOnly` 捕捉進閉包，
+     *   之後不論模式怎麼變，它看到的永遠是「開啟面板時的模式」。
+     *   於是面板開著時切到「只在本機」：
+     *     · 按「重新整理」仍會打 `/api/ai-status` → 違反零網路承諾
+     *   反過來，面板開著時從「只在本機」切回雲端：
+     *     · 按「重新整理」永遠不 fetch，畫面停在「此模式不查雲端」
+     *   兩種都靜默（沒有錯誤訊息），而且這個面板正是使用者拿來
+     *   驗證「到底有沒有連線」的地方 —— 錯在這裡最傷。
+     *
+     * 【為什麼這樣就對】
+     *   `load` 每次 render 都是新的閉包，`isLocalOnly` 一變 effect 就重跑，
+     *   重跑時拿到的是**當下**那個閉包 → 判斷與顯示永遠一致。
+     *   順帶把 eslint-disable 拿掉（不再需要壓抑規則）。
+     */
+  }, [isLocalOnly]);
 
   const row = (label: string, value: React.ReactNode) => (
     <div className="flex items-start gap-[8px] text-[16px] leading-snug">
@@ -200,7 +218,7 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
         <div className="flex flex-col gap-[16px] p-[14px] [overflow-wrap:anywhere]">
           {/* ── 1. AI 用量 ─────────────────────────────────── */}
           <section className="flex flex-col gap-[8px]">
-            <h3 className="flex items-center gap-[6px] text-[17px] font-black text-slate-900">
+            <h3 className="flex items-center gap-[6px] text-[18px] font-black text-slate-900">
               <Activity className="w-[20px] h-[20px] text-emerald-700" aria-hidden="true" />
               {t('dev.aiUsage')}
             </h3>
@@ -243,7 +261,7 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
                       }`}
                       aria-hidden="true"
                     />
-                    <span className="text-[17px] font-black text-slate-900">{p.name}</span>
+                    <span className="text-[18px] font-black text-slate-900">{p.name}</span>
                     <span className="text-[16px] font-bold text-slate-600">{state}</span>
                     <span className="ml-auto shrink-0 text-[16px] font-black text-slate-900">
                       {p.usedToday} / {p.dailyQuota}
@@ -264,10 +282,10 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
                     />
                   </div>
                   {p.lastError && (
-                    <p className="text-[15px] font-bold text-rose-800 break-all">{t('dev.lastError')}: {p.lastError}</p>
+                    <p className="text-[16px] font-bold text-rose-800 break-all">{t('dev.lastError')}: {p.lastError}</p>
                   )}
                   {p.coolingDownUntil && (
-                    <p className="text-[15px] font-bold text-amber-800">
+                    <p className="text-[16px] font-bold text-amber-800">
                       {t('dev.cooldownUntil')} {new Date(p.coolingDownUntil).toLocaleTimeString()}
                     </p>
                   )}
@@ -276,7 +294,7 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
             })}
 
             {status?.openrouterQuota && (
-              <p className="text-[15px] font-bold text-slate-600 break-all">
+              <p className="text-[16px] font-bold text-slate-600 break-all">
                 OpenRouter quota API: {JSON.stringify(status.openrouterQuota)}
               </p>
             )}
@@ -288,21 +306,21 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
 
           {/* ── 2. NVIDIA（獨立一條路，不進輪替鏈）──────────── */}
           <section className="flex flex-col gap-[8px]">
-            <h3 className="flex items-center gap-[6px] text-[17px] font-black text-slate-900">
+            <h3 className="flex items-center gap-[6px] text-[18px] font-black text-slate-900">
               <Server className="w-[20px] h-[20px] text-indigo-700" aria-hidden="true" />
               {t('dev.nvidiaTitle')}
             </h3>
             {row(t('dev.key'), status?.nvidia?.configured ? t('dev.configured') : t('dev.missing'))}
             {row(t('dev.models'), (status?.nvidia?.models ?? []).join(' · ') || '—')}
             {/* ⚠️ 這一句是給答辯用的：明確說明它為什麼不在上面的輪替鏈裡 */}
-            <p className="text-[15px] font-bold text-slate-500 leading-snug">
+            <p className="text-[16px] font-bold text-slate-500 leading-snug">
               {t('dev.rotationNote')}
             </p>
           </section>
 
           {/* ── 3. 執行環境 ─────────────────────────────────── */}
           <section className="flex flex-col gap-[8px]">
-            <h3 className="flex items-center gap-[6px] text-[17px] font-black text-slate-900">
+            <h3 className="flex items-center gap-[6px] text-[18px] font-black text-slate-900">
               {context.userAgent.toLowerCase().includes('android') || isNativeTts() ? (
                 <Smartphone className="w-[20px] h-[20px] text-slate-700" aria-hidden="true" />
               ) : (
@@ -318,7 +336,22 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
                 ⚠️ 值本身不翻譯 —— 它是識別碼，不是給人讀的句子。 */}
             {row(t('dev.buildId'), getBuildId())}
             {row(t('dev.speech'), !canSpeak() ? t('dev.speechNone') : isNativeTts() ? t('dev.speechNative') : t('dev.speechWeb'))}
-            {row(t('dev.localOcr'), isBrowserOcrReady() ? t('dev.ocrLoaded') : t('dev.ocrNotLoaded'))}
+            {/*
+              ⚠️ 三態顯示（2026-11-30 修）。
+              舊版只有「已載入／尚未載入」兩種，而判定用的是
+              `workerPromise !== null` —— 那個 promise 在**開始建 worker 的當下**
+              就有值，還沒真載好。於是 6.4 MB 還在跑的時候面板就寫「引擎已載入」，
+              照著去掃卻立刻失敗。
+              現在多一個「載入中」，讓面板說的話與事實一致。
+            */}
+            {row(
+              t('dev.localOcr'),
+              getBrowserOcrState() === 'ready'
+                ? t('dev.ocrLoaded')
+                : getBrowserOcrState() === 'loading'
+                  ? t('dev.ocrLoading')
+                  : t('dev.ocrNotLoaded')
+            )}
             {/* ★ 上次 OCR 的具體結果（2026-10-03）。
                 這是「使用者說不行、開發者重現不出來」時唯一的線索來源 ——
                 引擎載入失敗的原始錯誤訊息會直接顯示在這裡。
@@ -328,7 +361,7 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
               if (!d) return null;
               return (
                 <p
-                  className={`text-[15px] font-bold rounded-lg px-[10px] py-[6px] break-words leading-snug ${
+                  className={`text-[16px] font-bold rounded-lg px-[10px] py-[6px] break-words leading-snug ${
                     d.outcome === 'ok'
                       ? 'bg-emerald-50 text-emerald-900'
                       : 'bg-rose-50 text-rose-900'
@@ -349,7 +382,7 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
               ⚠️ 用 <pre> + whitespace-pre-wrap + break-all：
                  原文可能很長且沒有空白，不這樣設定會直接穿出框框。 */}
           <section className="flex flex-col gap-[8px]">
-            <h3 className="text-[17px] font-black text-slate-900">{t('dev.rawTitle')}</h3>
+            <h3 className="text-[18px] font-black text-slate-900">{t('dev.rawTitle')}</h3>
 
             {(() => {
               const d = getLastOcrDiagnostics();
@@ -357,11 +390,11 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
                 <div className="flex flex-col gap-[4px]">
                   <span className="text-[16px] font-black text-slate-600">{t('dev.rawOcr')}</span>
                   {d?.rawText ? (
-                    <pre className="text-[15px] font-bold text-slate-800 bg-slate-50 border border-slate-300 rounded-lg p-[8px] whitespace-pre-wrap break-all max-h-[160px] overflow-y-auto m-0">
+                    <pre className="text-[16px] font-bold text-slate-800 bg-slate-50 border border-slate-300 rounded-lg p-[8px] whitespace-pre-wrap break-all max-h-[160px] overflow-y-auto m-0">
                       {d.rawText}
                     </pre>
                   ) : (
-                    <p className="text-[15px] font-bold text-slate-400">{t('dev.rawEmpty')}</p>
+                    <p className="text-[16px] font-bold text-slate-400">{t('dev.rawEmpty')}</p>
                   )}
                 </div>
               );
@@ -374,16 +407,16 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
                 {lastAi?.model ? ` · ${lastAi.model}` : ''}
               </span>
               {lastAi?.rawText ? (
-                <pre className="text-[15px] font-bold text-slate-800 bg-slate-50 border border-slate-300 rounded-lg p-[8px] whitespace-pre-wrap break-all max-h-[200px] overflow-y-auto m-0">
+                <pre className="text-[16px] font-bold text-slate-800 bg-slate-50 border border-slate-300 rounded-lg p-[8px] whitespace-pre-wrap break-all max-h-[200px] overflow-y-auto m-0">
                   {lastAi.rawText}
                 </pre>
               ) : (
-                <p className="text-[15px] font-bold text-slate-400">{t('dev.rawEmpty')}</p>
+                <p className="text-[16px] font-bold text-slate-400">{t('dev.rawEmpty')}</p>
               )}
             </div>
           </section>
 
-          <p className="text-[15px] font-bold text-slate-400 break-all">{context.userAgent}</p>
+          <p className="text-[16px] font-bold text-slate-400 break-all">{context.userAgent}</p>
         </div>
       </div>
     </div>

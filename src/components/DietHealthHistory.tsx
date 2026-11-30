@@ -20,7 +20,7 @@
  * ============================================================================
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Calendar,
   Award,
@@ -69,6 +69,32 @@ export const DietHealthHistory: React.FC<DietHealthHistoryProps> = ({
   const [activeSpeakingRecordId, setActiveSpeakingRecordId] = useState<string | null>(null);
   const [showExportModal, setShowExportModal] = useState<boolean>(false);
   const [copiedSuccess, setCopiedSuccess] = useState<boolean>(false);
+
+  /**
+   * 「已複製」提示的 3 秒 timer（2026-11-30）。
+   *
+   * 【為什麼要存成 ref】
+   *   舊版是 `setTimeout(() => setCopiedSuccess(false), 3000)` 就地建立、
+   *   不存任何地方，卸載時也清不掉。三個具體後果：
+   *   ① 使用者複製後馬上關掉匯出視窗／離開分頁，3 秒後仍在對已卸載的
+   *      元件 setState（React 18 之後不再警告，所以完全無聲）。
+   *   ② 連續按兩次「複製」，第二個 timer 會比第一個晚到期 ——
+   *      第一份到期時就把提示收掉，使用者只看到一瞬間的「已複製」。
+   *   ③ 更糟的是順序反過來：第一份晚到期時會把**第二次複製**剛顯示的
+   *      提示提早收掉，看起來像「按了沒反應」。
+   *
+   *   存進 ref 後，每次複製前先清掉上一個，保證「一個提示對一個 timer」。
+   */
+  const copyFlashTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyFlashTimerRef.current !== null) {
+        clearTimeout(copyFlashTimerRef.current);
+        copyFlashTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // 計算過去一週（7天內）的紀錄
   // ⚠️ 在這裡（渲染前）才轉語言，不要轉完存回 state ——
@@ -249,7 +275,14 @@ export const DietHealthHistory: React.FC<DietHealthHistoryProps> = ({
         document.body.removeChild(textarea);
       }
       setCopiedSuccess(true);
-      setTimeout(() => setCopiedSuccess(false), 3000);
+      // 先清上一個 timer，再排新的 —— 連續複製才不會互相收掉提示
+      if (copyFlashTimerRef.current !== null) {
+        clearTimeout(copyFlashTimerRef.current);
+      }
+      copyFlashTimerRef.current = window.setTimeout(() => {
+        copyFlashTimerRef.current = null;
+        setCopiedSuccess(false);
+      }, 3000);
     } catch (err) {
       console.warn('複製失敗，請手動選取:', err);
     }

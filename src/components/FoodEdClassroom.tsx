@@ -226,11 +226,28 @@ export const FoodEdClassroom: React.FC<FoodEdClassroomProps> = ({
 
   // 每次進站更新造訪時間並存檔
   useEffect(() => {
-    const next = { ...progress, lastVisitedAt: Date.now() };
+    /**
+     * ★ 2026-11-30（審查報告「待驗證群」）：改成**從儲存區重讀**，不要用閉包裡的 `progress`。
+     *
+     * 【原本的寫法與風險】
+     *   `const next = { ...progress, lastVisitedAt: Date.now() }` ——
+     *   這個 effect 的依賴只有 `[profileId]`（還特地加了 eslint-disable
+     *   把 exhaustive-deps 關掉）。它之所以看起來沒事，是因為目前
+     *   `progress` 只在這個元件裡被改；但結果頁的「學一個小知識」
+     *   也會寫同一個儲存鍵（`learningProgress.ts` 的檔頭就是在講這件事）。
+     *   一旦那條路徑在學堂掛載期間寫入，這裡就會用**掛載當時的舊進度**
+     *   整份覆蓋回去 —— 使用者「在結果頁答過的題」會在下次切身分時消失，
+     *   而且完全不會報錯。
+     *
+     * 【為什麼重讀就安全】
+     *   `loadProgress()` 是唯一的真相來源，且它逐欄驗證過壞資料。
+     *   重讀 → 只補上 `lastVisitedAt` → 寫回，整個過程不依賴任何閉包值，
+     *   也就不需要再關掉 lint 規則。
+     */
+    const current = loadProgress();
+    const next = { ...current, lastVisitedAt: Date.now() };
     setProgress(next);
     saveProgress(next);
-    // 只在身分切換或首次載入時執行
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profileId]);
 
   // 離開頁面時停止朗讀

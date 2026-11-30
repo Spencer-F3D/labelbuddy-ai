@@ -413,16 +413,46 @@ try {
     'the cloud prompt carries ingredient constraints, not conditions'
   );
 
-  /** ★ 條款要正面說出「只在本機＝完全不發出網路請求」（這是現在的事實） */
+  /**
+   * ★ 條款對「只在本機」的承諾要說**兩件事**：不會上傳、離線可用。
+   *
+   * ⚠️ 2026-11-30 修正這條斷言的內容（審查報告 B6）。
+   *
+   * 【原本驗什麼】
+   *   驗 `/完全不發出網路請求/`。那是 2026-11-30 之前的寫法，
+   *   但它**不成立**：`src/App.tsx` 對所有走過引導頁的使用者
+   *   無條件呼叫 `warmUpBrowserOcr()`，而 `src/ocr/ocrBrowser.ts` 會下載
+   *   worker（約 62KB）＋ `chi_tra` 語言包（約 2.3MB）＋ `eng`（約 5.0MB）
+   *   ≈ 6.4MB。這是**下載**，不是上傳 —— 「不上傳」是真的，
+   *   「完全不發出網路請求」是假的。
+   *
+   * 【為什麼要改斷言而不是改條款】
+   *   條款是對使用者的承諾，檢查腳本只是它的鏡子。
+   *   把假宣稱寫回去讓檢查變綠，等於用測試替謊言背書。
+   *   現在驗的是**精確**的那一組：
+   *     ① 講清楚「不上傳任何資料」（真正的隱私邊界）
+   *     ② 老實講出「引擎第一次要下載一次」（不讓使用者以為飛航一開始就行）
+   *   兩條少一條就會退化成「過度承諾」或「語焉不詳」。
+   */
   check(
-    '★ 私隱條款（中）寫明「只在本機」完全不發出網路請求',
-    /只在本機/.test(zhPrivacy) && /完全不發出網路請求/.test(zhPrivacy),
+    '★ 私隱條款（中）寫明「只在本機」不上傳任何資料',
+    /只在本機/.test(zhPrivacy) && /不會上傳任何資料/.test(zhPrivacy),
     `→ ${zhPrivacy.slice(0, 60)}…`
   );
   check(
-    '★ 私隱條款（英）寫明 On-device 模式 no network requests',
-    /On-device mode/i.test(enPrivacy) && /no network requests at all/i.test(enPrivacy),
+    '★ 私隱條款（中）老實說明辨識引擎第一次要下載',
+    /辨識引擎/.test(zhPrivacy) && /(下載|離線)/.test(zhPrivacy),
+    '「完全不發出網路請求」是不成立的宣稱，條款必須點出那一次下載'
+  );
+  check(
+    '★ 私隱條款（英）寫明 On-device 模式 nothing is uploaded',
+    /On-device mode/i.test(enPrivacy) && /nothing is uploaded/i.test(enPrivacy),
     `→ ${enPrivacy.slice(0, 80)}…`
+  );
+  check(
+    '★ 私隱條款（英）說明引擎第一次需要下載',
+    /(downloaded once|read engine|reading engine)/i.test(enPrivacy),
+    'must disclose the one-time engine download'
   );
 
   /**

@@ -191,7 +191,7 @@ export const TtsVolumeSection: React.FC<TtsVolumeSectionProps> = ({ value, onCha
         id="tts-test-voice"
         disabled={!deviceCanSpeak}
         onClick={testVoice}
-        className="min-h-[52px] rounded-xl border-2 border-blue-800 bg-blue-50 text-blue-900 text-[17px] font-black cursor-pointer transition-all active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed"
+        className="min-h-[52px] rounded-xl border-2 border-blue-800 bg-blue-50 text-blue-900 text-[18px] font-black cursor-pointer transition-all active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed"
       >
         {t('settings.sound.testVoice')}
       </button>
@@ -229,10 +229,12 @@ export const TtsVolumeSection: React.FC<TtsVolumeSectionProps> = ({ value, onCha
                         ? t('settings.sound.noVoiceShort')
                         : d.outcome === 'silent'
                           ? t('settings.sound.silent')
-                          : t('settings.sound.sentNo');
+                          : d.outcome === 'empty'
+                            ? t('settings.sound.emptyText')
+                            : t('settings.sound.sentNo');
             return (
               <p
-                className={`text-[15px] font-bold rounded-lg px-[10px] py-[6px] break-all leading-snug ${
+                className={`text-[16px] font-bold rounded-lg px-[10px] py-[6px] break-all leading-snug ${
                   d.outcome === 'started'
                     ? 'bg-emerald-50 text-emerald-900'
                     : 'bg-amber-50 text-amber-900'
@@ -250,7 +252,7 @@ export const TtsVolumeSection: React.FC<TtsVolumeSectionProps> = ({ value, onCha
               「找不到這個語言的語音（請在系統設定安裝）」，
               但網頁版要裝的是**作業系統**的語音，說法完全不同。 */}
           {!isNativeTts() && getLastTtsDiagnostic().outcome === 'no-voice' && (
-            <p className="text-[15px] font-bold text-amber-900 bg-amber-50 border-2 border-amber-300 rounded-xl px-[10px] py-[8px] leading-snug">
+            <p className="text-[16px] font-bold text-amber-900 bg-amber-50 border-2 border-amber-300 rounded-xl px-[10px] py-[8px] leading-snug">
               {t('settings.sound.noVoiceWeb')}
             </p>
           )}
@@ -399,7 +401,7 @@ export const TtsVoiceLangSection: React.FC<TtsVoiceLangSectionProps> = ({ value,
             : describeVoiceFor(voiceLang);
         return (
           <p
-            className={`text-[15px] font-bold rounded-lg px-[10px] py-[6px] break-all leading-snug ${
+            className={`text-[16px] font-bold rounded-lg px-[10px] py-[6px] break-all leading-snug ${
               name ? 'bg-slate-50 text-slate-700' : 'bg-amber-50 text-amber-900'
             }`}
           >
@@ -411,7 +413,7 @@ export const TtsVoiceLangSection: React.FC<TtsVoiceLangSectionProps> = ({ value,
       {/* ★ 手機上的額外檢查：這台裝置到底有沒有這個語言的語音？
           沒有的話要**講清楚怎麼修**，否則使用者只會覺得 App 壞了。 */}
       {nativeSupport && nativeSupport.lang === voiceLang && nativeSupport.supported === false && (
-        <p className="text-[15px] font-bold text-amber-900 bg-amber-50 border-2 border-amber-300 rounded-xl px-[12px] py-[8px] break-all leading-snug">
+        <p className="text-[16px] font-bold text-amber-900 bg-amber-50 border-2 border-amber-300 rounded-xl px-[12px] py-[8px] break-all leading-snug">
           {t('settings.sound.nativeMissing')}
           {nativeSupport.languages && nativeSupport.languages.length > 0 && (
             <>
@@ -429,7 +431,7 @@ export const TtsVoiceLangSection: React.FC<TtsVoiceLangSectionProps> = ({ value,
           實測（`scripts/probe-tts-voices.mjs`）：Windows 上唯一的中文粵語語音
           是 Google／Microsoft 的「網路語音」，裝置沒裝就完全沒聲音。 */}
       {!isNativeTts() && describeVoiceFor(voiceLang) === null && (
-        <p className="text-[15px] font-bold text-amber-900 bg-amber-50 border-2 border-amber-300 rounded-xl px-[12px] py-[8px] leading-snug">
+        <p className="text-[16px] font-bold text-amber-900 bg-amber-50 border-2 border-amber-300 rounded-xl px-[12px] py-[8px] leading-snug">
           {t('settings.sound.noVoiceWeb')}
         </p>
       )}
@@ -446,7 +448,7 @@ export const TtsVoiceLangSection: React.FC<TtsVoiceLangSectionProps> = ({ value,
               aria-pressed={active}
               disabled={!deviceCanSpeak}
               onClick={() => pick(lang)}
-              className={`min-h-[52px] px-[18px] rounded-xl border-2 text-[17px] font-black cursor-pointer transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed ${
+              className={`min-h-[52px] px-[18px] rounded-xl border-2 text-[18px] font-black cursor-pointer transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed ${
                 active ? 'bg-blue-800 border-blue-900 text-white' : 'bg-white border-slate-300 text-slate-800'
               }`}
             >

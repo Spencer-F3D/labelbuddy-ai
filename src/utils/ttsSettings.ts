@@ -143,7 +143,18 @@ export function getTtsSettings(profileId?: LearnerProfileId): TtsSettings {
     if (stored.touched) return stored;
     // 沒調過 → 身分變了就套用該身分的預設值
     //   （例如從「青年」改成「長者」，語音應該自動打開）
-    if (!pid) return { ...stored, volume: 0 };
+    /**
+     * ⚠️ 不知道身分時**保留已存的音量**，不要強制歸零（2026-11-30 修）。
+     *
+     * 【舊行為的問題】
+     *   舊版這裡是 `return { ...stored, volume: 0 }` ——
+     *   只要有設定、沒手動調過、而呼叫當下身分還沒解析出來，
+     *   就把音量**靜默改成 0**。而音量 0 在本專案就等於「關閉語音」。
+     *   `getTtsSettings()` 在 App 掛載初期（身分 effect 還沒跑）就會被呼叫，
+     *   於是長者的預設有聲可能在某個時間窗內被讀成靜音。
+     *   不知道身分 ≠ 應該安靜 —— 使用者明明存了 80%。
+     */
+    if (!pid) return stored;
     return { ...stored, volume: defaultTtsSettings(pid).volume };
   }
 

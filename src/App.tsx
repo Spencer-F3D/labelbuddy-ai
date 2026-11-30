@@ -155,6 +155,7 @@ import {
   ttsLanguageFor,
   loadNativeVoices,
   getLastTtsDiagnostic,
+  getTtsSequence,
 } from './utils/tts';
 import { getTtsSettings, setTtsVolume, setTtsVoiceLang, resolveVoiceLang } from './utils/ttsSettings';
 import { generateSampleLabelDataUrl, DEMO_LABELS } from './data/samples';
@@ -626,7 +627,27 @@ export default function App() {
   const [learnerProfileId, setLearnerProfileId] = useState<LearnerProfileId>(() => {
     if (typeof window !== 'undefined') {
       try {
-        const saved = localStorage.getItem(STORAGE_PROFILE_KEY);
+        const raw = localStorage.getItem(STORAGE_PROFILE_KEY);
+        /**
+         * ⚠️ 相容層：舊版設定頁存的是 `JSON.stringify(id)`（帶引號的 `"senior"`），
+         *    引導頁存的是原始 id。兩種都要讀得懂，否則已經中招的使用者
+         *    即使修好了寫入端，重開仍會再退回一次預設身分。
+         *    （讀到帶引號的舊值時，下面順手改寫成原始格式。）
+         */
+        let saved = raw;
+        if (raw && raw.startsWith('"')) {
+          try {
+            const unquoted = JSON.parse(raw);
+            if (typeof unquoted === 'string') saved = unquoted;
+          } catch {
+            /* 不是合法 JSON → 當成原始字串用 */
+          }
+        }
+        if (saved !== raw && saved !== null) {
+          try {
+            localStorage.setItem(STORAGE_PROFILE_KEY, saved);
+          } catch {}
+        }
         if (saved && LEGACY_PROFILE_IDS[saved]) return LEGACY_PROFILE_IDS[saved];
         if (isValidProfileId(saved)) return saved;
       } catch (e) {
@@ -651,7 +672,16 @@ export default function App() {
      */
     setTtsSettingsState(getTtsSettings(id));
     try {
-      localStorage.setItem(STORAGE_PROFILE_KEY, JSON.stringify(id));
+      /**
+       * ⚠️ 寫**原始 id**，不要 `JSON.stringify`。
+       *
+       * 【為什麼】讀取端（上方 useState 初始化）用 `isValidProfileId(saved)`
+       *   比對 `PROFILE_MAP` 的 key，要求的是原始字串 `senior`；
+       *   存成 `"senior"`（含引號）過不了驗證 → 重開 App 靜默退回預設身分，
+       *   長者的字級／語音預設與每日參考值全部丟失。
+       *   引導頁（`handleOnboardingComplete`）本來就是寫原始 id，兩邊要一致。
+       */
+      localStorage.setItem(STORAGE_PROFILE_KEY, id);
     } catch {}
 
     if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
@@ -1108,6 +1138,22 @@ export default function App() {
   }, [learnerProfileId, fontScaleManual]);
   const latencyTimerRef = useRef<NodeJS.Timeout | null>(null);
   const loadingTickRef = useRef<NodeJS.Timeout | null>(null);
+  /**
+   * 自動朗讀摘要的延遲 timer（2026-11-30）。
+   * 存成 ref 才能在上傳新照片／卸載時清掉，避免 500ms 後對已卸載的元件
+   * `setIsSpeaking`，也避免連兩次掃描時舊 timer 把新一輪的朗讀狀態蓋掉。
+   */
+  const autoSpeakTimerRef = useRef<number | null>(null);
+
+  /**
+   * 朗讀後「1.8 秒後回頭確認有沒有出聲」的 timer（2026-11-30）。
+   *
+   * 舊版是就地 `window.setTimeout`，沒有存任何地方 ——
+   * 使用者按「重新拍照」或切到別頁時清不掉，時間到了照樣
+   * `setIsSpeaking(false)`／`setTtsNotice(...)`，把下一輪的狀態蓋掉。
+   * （React 18 之後卸載後 setState 不再警告，所以這件事完全無聲。）
+   */
+  const silentWatchTimerRef = useRef<number | null>(null);
 
   /**
    * ★★ 2026-10-02：**預熱本機 OCR 引擎。**
@@ -1554,6 +1600,15 @@ export default function App() {
     setAnalysisResult(null);
     setAutoDowngraded(false);
     setCloudFallbackOffered(false);
+    /**
+     * 上一輪排隊中的自動朗讀要取消（2026-11-30）。
+     * 連續掃兩張時，第一張的 500ms timer 可能還沒到 ——
+     * 若不清掉，它會在新的分析結果出來前唸上一張的摘要。
+     */
+    if (autoSpeakTimerRef.current !== null) {
+      clearTimeout(autoSpeakTimerRef.current);
+      autoSpeakTimerRef.current = null;
+    }
 
     // 每秒更新一次已等待秒數，讓載入畫面能顯示具體進度
     setLoadingSeconds(0);
@@ -1615,6 +1670,30 @@ export default function App() {
       ocrText?: string;
       ocrError?: string;
     }): Promise<LabelAnalysisResult> => {
+      /**
+       * ★ 2026-11-30（審查報告 B16）：錯誤要**帶類型**，不要只丟一句字串。
+       *
+       * 【原本的問題】
+       *   下面每一條失敗都只 `throw new Error(...)`，而 catch 端靠
+       *   `err.message.includes(t('scan.errBusy'))` 猜「這是不是流量限制」。
+       *   於是任何「不是 OK、又沒有 message 欄位」的回應（500、502、
+       *   反向代理的 HTML 錯誤頁…）都會被歸類成「網絡繁忙，請稍後再試」——
+       *   長者會對著一個其實壞掉的服務一直重試。
+       *
+       * 【為什麼不改成回傳 union 型別】
+       *   這支函式有兩個呼叫端（直接雲端、雲端降級本機），
+       *   改成 `{ok:true,data} | {ok:false,kind}` 會讓兩處都要改寫流程。
+       *   掛一個 `kind` 欄位在 Error 上，改動面最小、行為最好推理。
+       */
+      const failWith = (
+        message: string,
+        kind: 'rate_limited' | 'server' | 'input' | 'no_result'
+      ): never => {
+        const e = new Error(message) as Error & { kind?: string };
+        e.kind = kind;
+        throw e;
+      };
+
       const response = await fetch(apiUrl('/api/analyze-label'), {
         method: 'POST',
         headers: {
@@ -1637,22 +1716,39 @@ export default function App() {
         }),
       });
 
-      // 錯誤處理：特別針對 429 Too Many Requests 顯示友善提示
-      if (response.status === 429) {
-        throw new Error(t('scan.errBusy'));
-      }
-
       if (!response.ok) {
-        const errJson = await response.json().catch(() => ({}));
-        if (response.status === 429 || errJson.error === 'RATE_LIMIT_EXCEEDED') {
-          throw new Error(t('scan.errBusy'));
+        /**
+         * ⚠️ 先嘗試讀 JSON：後端所有錯誤都是 `{error, message}` 形狀，
+         *    但經過反向代理／平台錯誤頁時可能整份是 HTML，
+         *    所以 `.catch(() => ({}))` 不能省。
+         */
+        const errJson: any = await response.json().catch(() => ({}));
+        const serverMessage: string =
+          typeof errJson?.message === 'string' && errJson.message.trim()
+            ? errJson.message
+            : '';
+
+        if (response.status === 429 || errJson?.error === 'RATE_LIMITED') {
+          failWith(serverMessage || t('scan.errBusy'), 'rate_limited');
         }
-        throw new Error(errJson.message || t('scan.errBusy'));
+        /**
+         * 400 是「這次的輸入有問題」（例如內容太長、數字不完整），
+         * 重拍同一張照片也不會好 —— 要用後端給的訊息直接告訴使用者。
+         */
+        if (response.status === 400) {
+          failWith(serverMessage || t('scan.errUnclear'), 'input');
+        }
+        /**
+         * 其餘 4xx/5xx：**不要**說「網絡繁忙」。
+         * 有後端訊息就照用（那句話是為使用者寫的），
+         * 沒有就退回「照片看不清楚，請重拍」這條最保守的引導。
+         */
+        failWith(serverMessage || t('scan.errUnclear'), 'server');
       }
 
-      const resultJson = await response.json();
+      const resultJson = await response.json().catch(() => ({}));
       if (!resultJson.success || !resultJson.data) {
-        throw new Error(t('scan.errNoResult'));
+        failWith(t('scan.errNoResult'), 'no_result');
       }
       return resultJson.data as LabelAnalysisResult;
     };
@@ -1753,7 +1849,20 @@ export default function App() {
          */
         if (ocr && !ocr.ok && ocr.errorKind === 'engine') {
           setOcrEngineFailed(true);
-          setCloudFallbackOffered(analysisMode !== 'cloud_image');
+          /**
+           * ★ 2026-11-30（審查報告「待驗證群」）：用**這次鎖定的** `mode`，
+           *   不是即時的 `analysisMode` state。
+           *
+           * 【原本的 bug】
+           *   這裡寫 `analysisMode !== 'cloud_image'`。但 `analysisMode` 是
+           *   元件的 state，使用者在分析途中到設定頁改成「直接雲端」時，
+           *   state 會立刻變 —— 於是「這次明明是用 cloud_text 跑的」
+           *   卻因為 state 現在是 cloud_image 而不顯示「改用雲端」的選項，
+           *   或反過來顯示一個已經在用的選項。
+           *   `mode` 是這次掃描開始時鎖定的值（見 `const mode = modeOverride ?? analysisMode`），
+           *   才是判斷的正確依據 —— 這正是上面 `runAnalysis` 註解說明的同一個原則。
+           */
+          setCloudFallbackOffered(mode !== 'cloud_image');
           setErrorMessage(t('scan.errEngineNotFound'));
           speakText(t('scan.errEngineNotFound'), { rate: 0.88, preferLanguage: ttsLang });
           setAnalysisResult(null);
@@ -1812,7 +1921,8 @@ export default function App() {
       // ══════════════════════════════════════════════════════════════════
       if (data.ocr_failed) {
         // 本機讀不到就去問使用者要不要改用雲端（不自動切換，見 cloudFallbackOffered 的說明）
-        if (analysisMode !== 'cloud_image') setCloudFallbackOffered(true);
+        // ★ 2026-11-30：同上，判斷依據是這次鎖定的 `mode`，不是即時 state。
+        if (mode !== 'cloud_image') setCloudFallbackOffered(true);
         if (data.plain_summary) {
           speakText(data.plain_summary, {
             rate: 0.88,
@@ -1970,32 +2080,60 @@ export default function App() {
         return updated;
       });
 
-      // 自動使用 Web Speech API（粵語）朗讀 plain_summary
+      /**
+       * 自動朗讀分析摘要。
+       *
+       * ⚠️ 順序很重要（2026-11-30 修）：**先看 `speakText` 的回傳值，再決定
+       *    要不要進「朗讀中」狀態**。舊版是 `setIsSpeaking(true)` 然後才呼叫，
+       *    而且完全忽略回傳值 —— 使用者關了語音、或環境不支援時，
+       *    `speakText` 會直接回 false 且**不會**觸發 onEnd/onError，
+       *    於是按鈕永遠停在「停止朗讀」，也永遠不會再回到「朗讀」，
+       *    除非使用者手動按一下。畫面上看起來「正在唸」，實際一個字都沒出聲。
+       *
+       *    timer 存進 ref，離開頁面時清掉，避免卸載後 setIsSpeaking。
+       */
       if (data.plain_summary) {
-        setTimeout(() => {
-          setIsSpeaking(true);
-          speakText(data.plain_summary, {
+        autoSpeakTimerRef.current = window.setTimeout(() => {
+          autoSpeakTimerRef.current = null;
+          const started = speakText(data.plain_summary, {
             rate: 0.88,
             preferLanguage: ttsLang,
             onEnd: () => setIsSpeaking(false),
             onError: () => setIsSpeaking(false),
+            // 送出去卻沒出聲：一樣要收回「朗讀中」，否則按鈕永遠停在停止朗讀
+            onSilent: () => setIsSpeaking(false),
           });
+          // 沒送出去就不要進「朗讀中」——維持按鈕可按，讓長者自己再按一次
+          setIsSpeaking(started);
         }, 500);
       }
     } catch (err: any) {
       console.error('分析出錯:', err);
-      // 依錯誤類型分流提示：只有真正的流量限制才說「網絡繁忙」，
-      // 其餘（圖片讀取失敗、參數錯誤、伺服器異常）一律引導長者重拍，
-      // 避免讓長者對著一個永遠不會成功的狀況反覆重試。
-      const isRateLimited =
-        // ⚠️ 用 t('scan.errBusy') 比對，不要寫死中文字串。
-        //    上面 throw 的就是 t('scan.errBusy')，兩邊同源 → 切語言也不會失準。
-        err?.message?.includes(t('scan.errBusy')) ||
-        err?.message?.includes('429') ||
-        err?.message?.includes('RATE_LIMIT');
-      const msg = isRateLimited ? t('scan.errBusy') : t('scan.errUnclear');
+      /**
+       * ★ 2026-11-30（審查報告 B16）：分流改成看 `err.kind`，不再靠字串比對。
+       *
+       * 【原本的問題】
+       *   舊版用 `err.message.includes(t('scan.errBusy'))` 猜類型。
+       *   那等於「錯誤訊息剛好長得像流量限制」就當成流量限制 ——
+       *   而 `postAnalyzeLabel` 現在會把後端訊息原樣往外丟，
+       *   伺服器若回「網路連線失敗」這種字樣也會被誤判。
+       *   更糟的是另一半：任何非 429 的失敗都被歸成 `errUnclear`
+       *   （「照片看不清楚」），於是 500／伺服器壞掉也叫長者一直重拍。
+       *
+       * 【現在的三種去向】
+       *   rate_limited → 「問得太快了，請稍後」＋不清照片（等一下再按就好）
+       *   input        → 直接講後端說的原因（內容太長／數字不完整）
+       *   其餘          → 「照片看不清楚，請重拍」＋清照片（這才是能靠重拍解決的）
+       */
+      const kind: string | undefined = err?.kind;
+      const isRateLimited = kind === 'rate_limited';
+      const isInputProblem = kind === 'input';
+      const msg =
+        isRateLimited || isInputProblem
+          ? String(err?.message || t('scan.errBusy'))
+          : t('scan.errUnclear');
 
-      if (!isRateLimited) {
+      if (!isRateLimited && !isInputProblem) {
         // 照片本身的問題：清掉暫存的舊照片，讓下方「重新再試」按鈕直接開啟相機重拍，
         // 而不是拿同一張註定失敗的照片再送一次。
         setPreviewImage(null);
@@ -2017,6 +2155,27 @@ export default function App() {
       setIsNetworkDelayed(false);
     }
   };
+
+  /**
+   * 卸載時清掉自動朗讀 timer（2026-11-30）。
+   * 沒有這個 cleanup，使用者在 500ms 內切走／關頁面，
+   * 回呼仍會對已卸載的元件 `setIsSpeaking`（React 會警告），
+   * 而 `speakText` 也已經開始唸 —— 聲音停不下來。
+   */
+  useEffect(() => {
+    return () => {
+      if (autoSpeakTimerRef.current !== null) {
+        clearTimeout(autoSpeakTimerRef.current);
+        autoSpeakTimerRef.current = null;
+      }
+      // ★ 2026-11-30：同樣清掉「1.8 秒後確認有沒有出聲」的 timer，
+      //   否則它在元件卸載後仍會 setIsSpeaking / setTtsNotice。
+      if (silentWatchTimerRef.current !== null) {
+        clearTimeout(silentWatchTimerRef.current);
+        silentWatchTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // 點擊巨大喇叭按鈕朗讀 plain_summary
   const handleToggleSpeakSummary = () => {
@@ -2045,6 +2204,15 @@ export default function App() {
         setIsSpeaking(false);
         setTtsNotice(t('settings.sound.blocked'));
       },
+      /**
+       * ★ 2026-11-30：送出去但沒出聲 → 把按鈕收回「朗讀」並說明原因。
+       *   舊版只靠下面的 1.8 秒 timer 去讀診斷，中間那段時間按鈕一直顯示
+       *   「停止朗讀」，長者以為正在念、其實靜悄悄。
+       */
+      onSilent: () => {
+        setIsSpeaking(false);
+        setTtsNotice(t('settings.sound.silent'));
+      },
     });
 
     if (!started) {
@@ -2065,8 +2233,34 @@ export default function App() {
      *   瀏覽器不會告訴我們（`onstart` 與 `onerror` 都不觸發），
      *   所以靠 `tts.ts` 的 watchdog 在 1.5 秒後把 outcome 標成 `'silent'`，
      *   這裡晚一點去讀它。
+     *
+     * ★★ 2026-11-30（審查報告「待驗證群」）：改成序號比對，並存進 ref。
+     *
+     * 【原本的三個問題】
+     *   ① **讀的是全域診斷**：`getLastTtsDiagnostic()` 是模組層的單一物件，
+     *      任何人朗讀都會覆寫它。如果這 1.8 秒內有別的朗讀（例如切頁面觸發的
+     *      朗讀、或使用者按下另一顆朗讀鈕）把 outcome 改成 `'silent'`，
+     *      這裡就會把**上一次**的失敗算到**這一次**頭上 —— 誤報。
+     *      反過來，這次真的沒出聲、但別人的朗讀在 1.8 秒前剛好成功把它蓋成
+     *      `'started'`，就會漏報。
+     *   ② **timer 沒有存 ref**：`handleResetToCamera` 會 `clearTimeout`
+     *      其他 timer，卻清不到這一個 —— 離開結果頁後才觸發 `setIsSpeaking`。
+     *      React 18 之後卸載後 setState 不再警告，所以這件事完全無聲。
+     *   ③ 註解說「watchdog 1.5 秒」，而 `SILENT_WATCHDOG_MS` 是 1500，
+     *      這裡等 1800 —— 沒問題，但兩者若有天改成 <1800 就會永遠讀不到，
+     *      所以底下改成「先確認這次的序號，再讀診斷」。
+     *
+     * 【修法】
+     *   `speakText` 每次呼叫都會遞增全域序號（`getTtsSequence()`）。
+     *   呼叫前先記下序號，1.8 秒後只認「序號沒變」的那一次 ——
+     *   中間有別的朗讀插入就代表這份診斷不是這次的，直接放棄判斷（寧可不報）。
      */
-    window.setTimeout(() => {
+    const speakSeq = getTtsSequence();
+    if (silentWatchTimerRef.current) clearTimeout(silentWatchTimerRef.current);
+    silentWatchTimerRef.current = window.setTimeout(() => {
+      silentWatchTimerRef.current = null;
+      // 這 1.8 秒內有別的朗讀發生 → 診斷已經不是這次的，不判斷（避免誤報）
+      if (getTtsSequence() !== speakSeq) return;
       if (getLastTtsDiagnostic().outcome === 'silent') {
         setIsSpeaking(false);
         setTtsNotice(t('settings.sound.silent'));
@@ -2078,6 +2272,15 @@ export default function App() {
   const handleResetToCamera = () => {
     stopSpeech();
     setIsSpeaking(false);
+    /**
+     * ★ 2026-11-30：把「1.8 秒後確認有沒有出聲」的 timer 清掉。
+     *   不清的話，使用者按下「重新拍照」後 1.8 秒，那個 timer 仍會執行，
+     *   把**正在進行的下一輪**設成「沒有聲音」並蓋上提示訊息。
+     */
+    if (silentWatchTimerRef.current !== null) {
+      clearTimeout(silentWatchTimerRef.current);
+      silentWatchTimerRef.current = null;
+    }
     setAnalysisResult(null);
     setErrorMessage(null);
     setPreviewImage(null);
@@ -2238,7 +2441,7 @@ export default function App() {
           {/* 連點提示：只在已經按了 4 下之後才出現。
               這樣「不小心按到幾下」不會洩漏入口，但真的在按的人不會數錯。 */}
           {devTapRemaining > 0 && (
-            <p className="text-[15px] font-bold text-blue-800 bg-blue-50 border border-blue-300 rounded-lg px-[8px] py-[2px]">
+            <p className="text-[16px] font-bold text-blue-800 bg-blue-50 border border-blue-300 rounded-lg px-[8px] py-[2px]">
               {t('dev.tapMore', { n: devTapRemaining })}
             </p>
           )}
@@ -2802,7 +3005,7 @@ export default function App() {
                             key={tip}
                             className="text-[16px] font-bold text-slate-700 flex items-start gap-[6px] leading-snug"
                           >
-                            <span className="shrink-0 w-[22px] h-[22px] rounded-full bg-[#3B6D11] text-white text-[15px] font-black flex items-center justify-center mt-[1px]">
+                            <span className="shrink-0 w-[22px] h-[22px] rounded-full bg-[#3B6D11] text-white text-[16px] font-black flex items-center justify-center mt-[1px]">
                               {i + 1}
                             </span>
                             <span className="min-w-0">{tip}</span>
@@ -3811,7 +4014,7 @@ export default function App() {
                       : 'bg-amber-50 border-amber-400'
                   }`}
                 >
-                  <span className="text-[17px] font-black text-slate-900 leading-snug min-w-0">
+                  <span className="text-[18px] font-black text-slate-900 leading-snug min-w-0">
                     {customCondition.trim() ? (
                       <>
                         {t('conditions.customPrefix')}
@@ -4198,14 +4401,28 @@ export default function App() {
             )}
           </p>
 
-          {/* 讀取階段就把「照片沒有離開裝置」講出來 —— 這是承諾，也是事實 */}
+          {/* 讀取階段就把「照片沒有離開裝置」講出來 —— 這是承諾，也是事實
+              ⚠️ 但**降級後就不是事實**（2026-11-30 修）：
+                 `cloud_image` 先試著把照片上傳，失敗才降級成「自己 OCR」。
+                 那一刻照片其實**已經離開過這支手機**，若還掛著
+                 「照片不會離開這支手機」的綠框，就是對使用者說謊。
+                 → 降級時改掛琥珀色告示，講清楚「這次沒送出去，改用本機辨識」。 */}
           {loadingPhase === 'reading' ? (
-            <div className="w-full max-w-sm mt-[16px] bg-slate-800 border-[3px] border-emerald-500 rounded-[16px] p-[16px] flex items-center gap-[10px]">
-              <ShieldCheck className="w-[28px] h-[28px] text-emerald-400 shrink-0" />
-              <p className="text-[18px] font-black text-emerald-300 leading-snug">
-                {t('loading.privacyBadge')}
-              </p>
-            </div>
+            autoDowngraded ? (
+              <div className="w-full max-w-sm mt-[16px] bg-slate-800 border-[3px] border-amber-400 rounded-[16px] p-[16px] flex items-start gap-[10px]">
+                <AlertTriangle className="w-[28px] h-[28px] text-amber-400 shrink-0" />
+                <p className="text-[18px] font-black text-amber-200 leading-snug text-left">
+                  {t('loading.downgradedBadge')}
+                </p>
+              </div>
+            ) : (
+              <div className="w-full max-w-sm mt-[16px] bg-slate-800 border-[3px] border-emerald-500 rounded-[16px] p-[16px] flex items-center gap-[10px]">
+                <ShieldCheck className="w-[28px] h-[28px] text-emerald-400 shrink-0" />
+                <p className="text-[18px] font-black text-emerald-300 leading-snug">
+                  {t('loading.privacyBadge')}
+                </p>
+              </div>
+            )
           ) : isNetworkDelayed ? (
             /* 保持網路安撫卡片（醒目大字，消除長者等待焦慮）
                ⚠️ 2026-10-02 使用者要求：原本標題是「超市訊號提示」，

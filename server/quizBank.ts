@@ -302,29 +302,84 @@ export async function writeQuestionsToBank(
 /**
  * 讀出「比 `since` 新的」題目。
  *
- * ⚠️ `since` 是**用戶端上次成功合併的時間**。
+ * ⚠️ `since` 是**用戶端上次成功合併的位置**。
  *    用戶端必須在**成功合併之後**才推進它 ——
  *    先推進再合併的話，中途失敗就會永久漏掉那一段題目（而且不會報錯）。
+ *
+ * ★★ 2026-11-30（審查報告「待驗證群」）：修掉「同毫秒題目被分頁切開後永久漏掉」。
+ *
+ * 【bug 長什麼樣】
+ *   一次批次寫入的題目，`createdAt` 全都是**同一個 `now`**（毫秒）。
+ *   假設 25 題同毫秒寫入、一頁只回 20 題：
+ *     ① 用戶端拿 20 題，把游標推進到 `index.updatedAt`
+ *     ② 下一輪是 `createdAt > since`，而 `since` 已經 ≥ 那 25 題的時間戳
+ *   → 剩下 5 題**永遠不會被回傳**，也不會報錯。
+ *   （把游標退回「最小 createdAt − 1」也不行：那會讓同一頁被無限重送。）
+ *
+ * 【解法：時間戳 ＋ id 兩段式游標】
+ *   排序鍵改成 `(createdAt, id)`，游標也必須是兩個值：
+ *     · `since`     —— 上次送到的最後一題的時間戳
+ *     · `afterId`   —— 上次送到的最後一題的 id（用來切開同一毫秒的題）
+ *   過濾條件：`createdAt > since` **或** `createdAt === since && id > afterId`。
+ *   `afterId` 沒給時退回舊語意（嚴格大於），所以舊客戶端行為不變。
+ *
+ *   重送是無害的（用戶端 `mergeIntoBank()` 以 id 去重）；
+ *   漏送是有害的（那幾題從此不存在於任何裝置上）。所以游標只前進到
+ *   「這一頁最後一題」的位置，絕不跳到 `index.updatedAt`。
  */
 export async function listQuestionsSince(
   store: QuizBankStore,
   since: number,
-  limit = 20
-): Promise<{ questions: QuizQuestion[]; version: number; updatedAt: number }> {
+  limit = 20,
+  afterId = ''
+): Promise<{
+  questions: QuizQuestion[];
+  version: number;
+  updatedAt: number;
+  nextSince: number;
+  nextAfterId: string;
+}> {
   const index = await store.getIndex();
-  if (!index) return { questions: [], version: 0, updatedAt: 0 };
+  if (!index) {
+    return { questions: [], version: 0, updatedAt: 0, nextSince: since, nextAfterId: afterId };
+  }
 
-  const newer = index.items.filter((i) => i.createdAt > since).slice(0, limit);
+  /**
+   * 排序必須穩定：`createdAt` 相同時用 id 決定順序，
+   * 否則「第一頁」與「第二頁」的邊界會隨索引順序漂移，兩頁之間可能重疊或跳過。
+   */
+  const sorted = [...index.items].sort(
+    (a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+
+  const newer = sorted.filter((i) =>
+    afterId
+      ? i.createdAt > since || (i.createdAt === since && i.id > afterId)
+      : i.createdAt > since
+  );
+  const page = newer.slice(0, limit);
 
   const questions: QuizQuestion[] = [];
-  for (const item of newer) {
+  for (const item of page) {
     const q = await store.getQuestion(item.id);
     // 索引有、本體讀不到（被清掉或還在最終一致性的傳播中）→ 跳過，
     // 不要讓一題壞掉就整個同步失敗
     if (q) questions.push(q);
   }
 
-  return { questions, version: index.version, updatedAt: index.updatedAt };
+  const last = page[page.length - 1];
+
+  return {
+    questions,
+    version: index.version,
+    updatedAt: index.updatedAt,
+    /**
+     * ⚠️ 游標只前進到「這一頁最後一題」，不是 `index.updatedAt`。
+     *    這一頁沒送完時，`updatedAt` 會跳過還沒送出的題（見上方說明）。
+     */
+    nextSince: last ? last.createdAt : since,
+    nextAfterId: last ? last.id : afterId,
+  };
 }
 
 /**

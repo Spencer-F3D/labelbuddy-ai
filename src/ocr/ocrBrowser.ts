@@ -194,6 +194,19 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * 引擎狀態（2026-11-30）。三態：還沒開始／正在下載初始化／可以掃了。
+ *
+ * 【為什麼要三態】
+ *   舊版 `isBrowserOcrReady()` 回 `workerPromise !== null` ——
+ *   而 `workerPromise` 在**按下「建 worker」的當下**就被賦值，
+ *   不是等它真的載好。於是開發者面板在 6.4 MB 還在跑的時候
+ *   就顯示「已載入」，使用者照著去掃，掃描立刻失敗。
+ *   這種「狀態顯示與事實相反」正是本專案紅線要避免的那類 bug。
+ */
+export type BrowserOcrState = 'idle' | 'loading' | 'ready';
+let ocrState: BrowserOcrState = 'idle';
+
+/**
  * 建立（或取用既有的）worker。
  *
  * worker 的建立要下載並初始化 WASM 引擎，實測需要數秒，
@@ -211,6 +224,7 @@ function getWorker(langs: string = OCR_LANGS): Promise<Worker> {
   const existing = workerPromises.get(langs);
   if (existing) return existing;
 
+  ocrState = 'loading';
   const created = createWorker(langs, 1, {
     ...ASSET_PATHS,
     // traineddata 是未壓縮的原始檔，必須關閉 gzip 期待
@@ -218,11 +232,17 @@ function getWorker(langs: string = OCR_LANGS): Promise<Worker> {
     logger: () => {
       /* 關閉進度輸出；載入畫面已有自己的進度提示 */
     },
-  }).catch((err) => {
-    // 建立失敗就把這一筆清掉，下次掃描可以重試
-    workerPromises.delete(langs);
-    throw err;
-  });
+  })
+    .then((worker) => {
+      ocrState = 'ready';
+      return worker;
+    })
+    .catch((err) => {
+      // 建立失敗就把這一筆清掉，下次掃描可以重試
+      workerPromises.delete(langs);
+      ocrState = 'idle';
+      throw err;
+    });
   workerPromises.set(langs, created);
   /** 向後相容：`isBrowserOcrReady()` 與除錯訊息仍看這個 */
   workerPromise = created;
@@ -279,7 +299,7 @@ export async function recognizeLabelTextInBrowser(
       outcome: isImageProblem ? 'image-error' : 'engine-error',
       textLength: 0,
       error: msg,
-      engineReady: workerPromise !== null,
+      engineReady: ocrState === 'ready',
       elapsedMs: Date.now() - startedAt,
       at: new Date().toLocaleTimeString(),
       rawText: '',
@@ -427,14 +447,23 @@ export function warmUpBrowserOcr(): void {
 }
 
 /**
- * 引擎是否已經載入完成（給 UI 顯示用）。
+ * 引擎是否**真的載好**了（給 UI 顯示用）。
+ *
+ * ⚠️ 只有 worker 的 promise 已經 resolve 才回 true（2026-11-30 修）。
+ *    舊版回 `workerPromise !== null`，初始化中就回 true，
+ *    開發者面板會顯示「已載入」而實際還在下載。
  *
  * ⚠️ 這裡只回報「有沒有載好」，不做「正在載」的細部狀態 ——
  *    tesseract 的 logger 進度在不同版本格式不一，拿它做 UI 反而容易誤導。
- *    使用者只需要知道兩件事：**可以掃了** 或 **還在準備**。
+ *    要三態請用 `getBrowserOcrState()`。
  */
 export function isBrowserOcrReady(): boolean {
-  return workerPromise !== null;
+  return ocrState === 'ready';
+}
+
+/** 引擎三態（給開發者面板顯示用）。 */
+export function getBrowserOcrState(): BrowserOcrState {
+  return ocrState;
 }
 
 /**
@@ -446,11 +475,22 @@ export function isBrowserOcrReady(): boolean {
 export async function shutdownBrowserOcr(): Promise<void> {
   const pending = workerPromise;
   workerPromise = null;
-  if (!pending) return;
-  try {
-    const worker = await pending;
-    await worker.terminate();
-  } catch {
-    /* 已經壞掉的 worker 直接放棄 */
+  /**
+   * ⚠️ 全部清掉，不只最後一個（2026-11-30 修）。
+   *    兩輪辨識各建一個 worker（`chi_tra+eng` 與 `chi_tra`），
+   *    舊版只終止 `workerPromise` 指到的那一個 → 另一個永遠活著，
+   *    每次「重置」都留一份 WASM 記憶體沒放掉。
+   */
+  const all = Array.from(workerPromises.values());
+  workerPromises.clear();
+  ocrState = 'idle';
+  if (pending) all.push(pending);
+  for (const p of new Set(all)) {
+    try {
+      const worker = await p;
+      await worker.terminate();
+    } catch {
+      /* 已經壞掉的 worker 直接放棄 */
+    }
   }
 }

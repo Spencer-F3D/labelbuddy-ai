@@ -126,27 +126,51 @@ export function getBankVersion(): number {
  * ══════════════════════════════════════════════════════════════════════════ */
 
 /**
- * 「上次成功合併」的時間（毫秒）。
+ * 「上次成功合併」的游標。
  *
  * ⚠️⚠️ **這個值只能在合併成功之後才推進。**
  *    先推進再合併的話，中途失敗（斷網、JSON 壞掉、存不進 localStorage）
  *    就會**永久漏掉**那一段時間內的題目 —— 而且不會有任何錯誤訊息，
  *    使用者只會覺得「怎麼題目比別人少」。
+ *
+ * ★★ 2026-11-30：游標從「一個時間戳」變成「時間戳 + id」。
+ *
+ * 【為什麼】
+ *   一次批次寫入的題目共用同一個毫秒時間戳。只靠時間戳無法把
+ *   「同一毫秒的第 21 題」和「第 20 題」分開，於是分頁時後半段會被
+ *   永久濾掉（詳見 `server/quizBank.ts` 的 `listQuestionsSince`）。
+ *   加上 id 才有辦法說「我已經收到這一毫秒的第 N 題了」。
+ *
+ * 【儲存格式】
+ *   `"<timestamp>|<id>"`。舊格式只有數字 → 解析時 `afterId` 給空字串，
+ *   行為退回舊語意（不會壞，只是那一次可能漏題；下一次同步就修好）。
+ *   刻意沿用同一個鍵，免得再多一個要記得多清（「清除所有資料」是前綴掃描，
+ *   兩種格式都會被清到）。
  */
 export const QUIZ_SYNC_SINCE_KEY = 'labelbuddy_quiz_sync_since_v1';
 
-function readSyncSince(): number {
+interface SyncCursor {
+  since: number;
+  afterId: string;
+}
+
+function readSyncCursor(): SyncCursor {
   try {
-    const raw = Number(localStorage.getItem(QUIZ_SYNC_SINCE_KEY));
-    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+    const raw = localStorage.getItem(QUIZ_SYNC_SINCE_KEY) ?? '';
+    const [tsPart, idPart = ''] = raw.split('|');
+    const ts = Number(tsPart);
+    return {
+      since: Number.isFinite(ts) && ts > 0 ? ts : 0,
+      afterId: idPart,
+    };
   } catch {
-    return 0;
+    return { since: 0, afterId: '' };
   }
 }
 
-function writeSyncSince(value: number): void {
+function writeSyncCursor(cursor: SyncCursor): void {
   try {
-    localStorage.setItem(QUIZ_SYNC_SINCE_KEY, String(value));
+    localStorage.setItem(QUIZ_SYNC_SINCE_KEY, `${cursor.since}|${cursor.afterId}`);
   } catch {
     /* 存不進去只會讓下次多抓一次，不影響正確性 */
   }
@@ -177,8 +201,13 @@ export interface QuizBankSyncResult {
 export async function syncQuizBank(
   apiUrl: (path: string) => string
 ): Promise<QuizBankSyncResult> {
-  const since = readSyncSince();
-  const res = await fetch(apiUrl(`/api/quiz-bank?since=${since}`), {
+  const cursor = readSyncCursor();
+  const since = cursor.since;
+  const query = new URLSearchParams({ since: String(since) });
+  // ★ 2026-11-30：同一毫秒的題目要靠 id 續傳（舊伺服器會忽略這個參數）
+  if (cursor.afterId) query.set('afterId', cursor.afterId);
+
+  const res = await fetch(apiUrl(`/api/quiz-bank?${query.toString()}`), {
     headers: { Accept: 'application/json' },
   });
   if (!res.ok) throw new Error(`quiz-bank HTTP ${res.status}`);
@@ -191,9 +220,25 @@ export async function syncQuizBank(
   const added = mergeIntoBank(questions as QuizQuestion[], version);
 
   // ★ 合併成功之後才推進
+  /**
+   * ★★ 2026-11-30：游標用伺服器回的 `nextSince` ＋ `nextAfterId`。
+   *
+   * 【為什麼不能只用 `updatedAt`】
+   *   它是「索引何時被改」，不是「哪些題已經送出去」。一頁沒送完時用它
+   *   會直接跳過剩下那幾題（同毫秒時間戳使 `createdAt > since` 恆為 false）。
+   *
+   * 【向後相容】
+   *   舊版伺服器沒有這兩個欄位 → 退回 `updatedAt`（舊行為，最多漏題不會壞）。
+   */
+  const nextSince = Number(payload?.data?.nextSince) || 0;
+  const nextAfterId =
+    typeof payload?.data?.nextAfterId === 'string' ? payload.data.nextAfterId : '';
   const updatedAt = Number(payload?.data?.updatedAt) || 0;
-  if (updatedAt > 0) {
-    writeSyncSince(Math.max(since, updatedAt));
+
+  if (nextSince > 0) {
+    writeSyncCursor({ since: nextSince, afterId: nextAfterId });
+  } else if (updatedAt > 0) {
+    writeSyncCursor({ since: Math.max(since, updatedAt), afterId: '' });
   }
 
   return { added, version };

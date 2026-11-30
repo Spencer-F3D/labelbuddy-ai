@@ -289,6 +289,53 @@ function makeLaggingKv(): KvLike & { propagate(): void } {
     check('空題庫回 0 題而不是爆掉', empty.questions.length === 0 && empty.version === 0);
   }
 
+  /* ── 5b. ★ 兩段式游標（2026-11-30）────────────────────────────── */
+  console.log('\n── 5b. ★ 兩段式游標不漏題 ──');
+  {
+    /**
+     * 【這一節在防什麼】
+     *   一次批次寫入的題目共用同一個毫秒時間戳。若那批超過一頁（limit 20），
+     *   只靠時間戳當游標會讓剩下的題永遠取不到（`createdAt > since` 對同毫秒的題
+     *   恆為 false）—— 靜默漏題，不報錯。
+     *   這裡用 25 題同毫秒寫入重現那個形狀，然後檢查**連續分頁**能不能取回全部。
+     */
+    const store = makeFakeStore(100);
+    const batch = Array.from({ length: 25 }, (_, i) => q(`p${String(i).padStart(2, '0')}`, ['鈉']));
+    await writeQuestionsToBank(store, batch, 1000);
+
+    const first = await listQuestionsSince(store, 0);
+    check(
+      '★ 第一頁只回 limit 題（這裡 20 題）',
+      first.questions.length === 20,
+      `實際 ${first.questions.length}`
+    );
+    check(
+      '★ 第一頁回報 nextAfterId（游標第二段）',
+      typeof first.nextAfterId === 'string' && first.nextAfterId.length > 0,
+      `nextAfterId=${first.nextAfterId}`
+    );
+
+    const second = await listQuestionsSince(store, first.nextSince, 20, first.nextAfterId);
+    check(
+      '★ 帶 nextAfterId 續傳才拿得到剩下的 5 題（只用時間戳會是 0 題）',
+      second.questions.length === 5,
+      `實際 ${second.questions.length}`
+    );
+    /** 反證：只帶時間戳、不帶 id → 同毫秒的題全被擋掉，這就是原本的 bug */
+    const withoutId = await listQuestionsSince(store, first.nextSince);
+    check(
+      '★ 反證：只用時間戳續傳會漏掉全部剩下的題（證明 id 是必要的）',
+      withoutId.questions.length === 0,
+      `實際 ${withoutId.questions.length}`
+    );
+
+    const seen = new Set([...first.questions, ...second.questions].map((x) => x.id));
+    check('★ 兩頁合起來不漏任何一題', seen.size === 25, `實際 ${seen.size}`);
+
+    const third = await listQuestionsSince(store, second.nextSince, 20, second.nextAfterId);
+    check('★ 全部送完後第三頁是空的（不會無限重送）', third.questions.length === 0, `實際 ${third.questions.length}`);
+  }
+
   /* ── 6. 上限保護（KV 免費額度）────────────────────────────────── */
   console.log('\n── 6. 上限保護 ──');
   {

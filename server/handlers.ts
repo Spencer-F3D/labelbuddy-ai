@@ -493,8 +493,25 @@ ${promptContext}`;
 
         // 模型漏給食育欄位時用確定性內容補上（由真實 nutrient_facts 推導）
         ensureEducationFields(aiResult.data, cloudFacts, language);
-        writeCache(cacheKey, aiResult.data, aiResult.model, aiResult.provider);
+        /**
+         * ★ 2026-11-30（審查報告 LOW 群）：**先簡化、再寫快取**。
+         *
+         * 【原本的順序與後果】
+         *   舊版是 `writeCache(...)` 之後才 `simplifyNutrientWordingInFields(...)`。
+         *   `writeCache` 存的是同一個物件的**參照**，而 simplify 會**原地改字**
+         *   （「鈉含量」→「鹽分含量」）。所以存進去的其實是「已被改寫後」的內容，
+         *   但下次命中快取時又會再跑一次 simplify。
+         *
+         *   現在 simplify 是冪等的（改寫後的字串不再命中片語表），所以
+         *   **今天不會出事**。但這是一個隨時會爆的定時炸彈：
+         *   只要有人加一條「A→B、B→A」的互換規則，或加一條改寫後又命中
+         *   另一條規則的片語，快取內容就會在每次命中時繼續漂移，
+         *   而畫面上完全看不出來（只會覺得「同一張標籤每次講得不太一樣」）。
+         *
+         *   把順序換過來就好，成本是零。
+         */
         simplifyNutrientWordingInFields(aiResult.data, NUTRIENT_WORDING_FIELDS);
+        writeCache(cacheKey, aiResult.data, aiResult.model, aiResult.provider);
         console.log(`[LabelBuddy AI] 雲端辨識完成（${aiResult.provider}），處理器總耗時 ${Date.now() - handlerStart}ms`);
         return res.json({
           success: true,
@@ -591,6 +608,54 @@ export async function handleAnalyzeIndicators(body: any, headers: Headers, deps:
       });
     }
 
+    /**
+     * ⚠️ 形狀驗證（2026-11-30）。只擋「會讓下游炸掉或算錯」的輸入：
+     *
+     *  - `symptoms` 非陣列 → `analyzeSeniorPhysicalIndicators()` 內
+     *    `symptoms.some(...)` 直接拋 TypeError，整支 endpoint 500；
+     *    更糟的是舊版 catch 會回一份**捏造的正常數值**（見下方 catch）。
+     *  - 血壓／血糖非有限數字 → `systolic >= 145` 對 `undefined` 恆為 false，
+     *    於是「沒填」被當成「正常」→ 一律回綠燈。這是**看起來正常但答案錯**，
+     *    比直接報錯危險得多。
+     *
+     * 不驗範圍（血壓 300 這種異常值仍交給規則引擎與模型去講），
+     * 也不驗列舉欄位（`uricAcidStatus` 等非預期值下游一律落到「不特別顧」，
+     * 不會炸也不會誤報紅燈）。
+     */
+    const numericFields = ['systolicBp', 'diastolicBp', 'bloodSugar'] as const;
+    const badNumbers = numericFields.filter((f) => !Number.isFinite(Number(indicators[f])));
+    if (badNumbers.length > 0) {
+      return res.status(400).json({
+        error: 'INVALID_INDICATORS',
+        message: '身體指標的數字不完整，請重新輸入再試一次。',
+        fields: badNumbers,
+      });
+    }
+    if (indicators.symptoms !== undefined && !Array.isArray(indicators.symptoms)) {
+      return res.status(400).json({
+        error: 'INVALID_INDICATORS',
+        message: '身體指標格式不正確，請重新整理頁面再試一次。',
+        fields: ['symptoms'],
+      });
+    }
+
+    // ★ 2026-11-30（審查報告 B9）：`symptoms` 是**使用者自由填寫的字**，
+    //   下面會用 `.join('、')` 原封不動插進提示詞。
+    //   沒有限制時可以塞幾萬字進來（勾選清單本來只有十幾項，
+    //   每一項都是短詞），既做提示詞注入也燒額度。
+    {
+      const symptoms = indicators.symptoms ?? [];
+      const tooMany = checkCount('indicators.symptoms', symptoms, MAX_CONDITIONS);
+      const tooLongItem = symptoms
+        .map((s, i) => checkLength(`indicators.symptoms[${i}]`, String(s ?? ''), 40))
+        .find((v) => v !== null);
+      const violation = tooMany ?? tooLongItem ?? null;
+      if (violation) {
+        const { status, json } = lengthViolationResponse(violation);
+        return res.status(status).json(json);
+      }
+    }
+
     // 介面語言（與標籤分析同一套規則：只有明確 'en' 才走英文）
     const language: 'zh-TW' | 'en' = req.body.language === 'en' ? 'en' : 'zh-TW';
     const isEnglish = language === 'en';
@@ -671,24 +736,24 @@ export async function handleAnalyzeIndicators(body: any, headers: Headers, deps:
     });
   } catch (error: any) {
     console.error('身體指標處理異常:', error);
-    // ⚠️ `language` 宣告在 try 區塊內，catch 取不到 → 這裡重新算一次。
-    //    不能只寫死 'zh-TW'，否則英文模式遇到例外會突然冒出中文。
-    const fallbackLanguage: 'zh-TW' | 'en' = req.body?.language === 'en' ? 'en' : 'zh-TW';
-    const fallback = analyzeSeniorPhysicalIndicators(req.body?.indicators || {
-      systolicBp: 130,
-      diastolicBp: 82,
-      bloodSugar: 6.2,
-      bloodSugarUnit: 'mmol/L',
-      bloodSugarTiming: 'fasting',
-      uricAcidStatus: 'normal',
-      cholesterolStatus: 'normal',
-      kidneyStatus: 'normal',
-      symptoms: [],
-      ageGroup: '70-79歲',
-    }, fallbackLanguage);
-    return res.json({
-      success: true,
-      data: applyIndicatorPostprocessing(fallback),
+    /**
+     * ⚠️⚠️ 絕不回捏造數值（2026-11-30 修）。
+     *
+     * 【舊行為為什麼危險】
+     *   舊版在這裡用寫死的 `systolicBp:130 / diastolicBp:82 / bloodSugar:6.2`
+     *   跑一次規則引擎，然後回 `success:true` + 一整份 `status:'normal'` 的正常報告。
+     *   使用者量到的是 158/96，畫面卻顯示「很好，一切正常」——
+     *   **低估警告比誤報嚴重得多**，而且畫面完全看不出這是假的。
+     *
+     * 【現在的行為】
+     *   回 500 + `success:false`，讓前端走自己的錯誤說明。
+     *   前端 `FitnessZone` / 設定頁本來就會在非 2xx 時顯示失敗訊息，
+     *   不會出現「靜默變成正常」的情況。
+     */
+    return res.status(500).json({
+      success: false,
+      error: 'INTERNAL_ERROR',
+      message: '身體指標分析暫時無法完成，請稍後再試一次。',
     });
   }
   // 走到這裡代表 handler 沒有提早 return（例如 GET 端點直接 res.json）
@@ -1024,6 +1089,11 @@ export async function handleQuizBank(body: any, headers: Headers, deps: CoreDeps
 
   const rawSince = Number(req.body?.since);
   const since = Number.isFinite(rawSince) && rawSince > 0 ? rawSince : 0;
+  /**
+   * ★ 2026-11-30：游標的第二段（同一毫秒的題目要靠 id 切開）。
+   *   舊客戶端不帶 → 空字串 → 退回「嚴格大於」的舊語意，行為不變。
+   */
+  const afterId = typeof req.body?.afterId === 'string' ? req.body.afterId : '';
 
   // ── 沒有綁 KV（本機 Node、或 binding 被拿掉）→ 回空題庫，不要報錯 ──
   //    ⚠️ 回 200 而不是 4xx/5xx：對用戶端來說「題庫是空的」與
@@ -1038,10 +1108,26 @@ export async function handleQuizBank(body: any, headers: Headers, deps: CoreDeps
   }
 
   try {
-    const { questions, version, updatedAt } = await listQuestionsSince(deps.quizBank, since);
+    const { questions, version, updatedAt, nextSince, nextAfterId } = await listQuestionsSince(
+      deps.quizBank,
+      since,
+      20,
+      afterId
+    );
     return res.json({
       success: true,
-      data: { questions, version, updatedAt },
+      /**
+       * ★ 2026-11-30：游標改成兩段式 `{ nextSince, nextAfterId }`。
+       *
+       * 用戶端**應該**用這兩個值推進同步游標，而不是 `updatedAt` ——
+       * 一次批次寫入的題目共用同一個毫秒時間戳，用 `updatedAt` 當游標
+       * 會讓被分頁切開的後半段題目**永久取不到**（詳見 `server/quizBank.ts`
+       * 的 `listQuestionsSince`）。
+       *
+       * `updatedAt` 保留不刪：舊版 APK 還在用它，那批使用者最多只是漏題
+       * （不會壞掉），換版本後自動修復。
+       */
+      data: { questions, version, updatedAt, nextSince, nextAfterId },
       bankAvailable: true,
     });
   } catch (error: any) {

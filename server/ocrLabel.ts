@@ -200,9 +200,38 @@ export async function recognizeNutritionFromImage(
       profile: null,
       matchedFields: 0,
       rawText: '',
-      error: `OCR 執行失敗：${err?.message || err}`,
+      error: `OCR 執行失敗：${sanitizeOcrError(err)}`,
     };
   }
 
   return buildRecognitionResult(rawText);
+}
+
+/**
+ * 把引擎的原始錯誤訊息整理成「可以寫進日誌」的樣子。
+ *
+ * 【為什麼要處理（2026-11-30，審查報告 LOW）】
+ *   tesseract 的例外訊息會帶**絕對路徑**，例如
+ *   `ENOENT: no such file or directory, open 'C:\Users\someone\Desktop\...\chi_tra.traineddata'`。
+ *   目前這串只會進 `console.log`（`server/handlers.ts` 的
+ *   「前端 OCR 未讀到文字」那行），**不會回給使用者** ——
+ *   所以現在沒有個資外洩，但如果哪天有人把它塞進 API 回應，
+ *   就會把伺服器的使用者名稱與目錄結構送給客戶端。
+ *
+ *   這裡先把常見的絕對路徑換成 `<path>`，讓日誌仍然可用（看得到檔名、
+ *   看得出是「找不到檔案」還是「格式壞掉」），但不留完整路徑。
+ *   寧可現在多這一行，也不要在未來的某個改動後才發現漏了。
+ */
+function sanitizeOcrError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  if (!raw) return '未知錯誤';
+  return (
+    raw
+      // Windows 絕對路徑（C:\... 或 C:/...）→ 只留檔名
+      .replace(/[A-Za-z]:[\\/][^\s'"]*/g, (m) => `<path>/${m.split(/[\\/]/).pop() ?? ''}`)
+      // POSIX 絕對路徑 → 只留檔名
+      .replace(/(?<![\w.])\/(?:[\w.-]+\/)+([\w.-]+)/g, '<path>/$1')
+      // 太長就截斷（引擎偶爾會把整份堆疊塞進 message）
+      .slice(0, 300)
+  );
 }
