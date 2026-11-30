@@ -19,6 +19,30 @@ if (hasReleaseKeystore) {
     keystoreProps.load(new FileInputStream(keystorePropsFile))
 }
 
+/**
+ * 版本號的唯一來源（2026-11-30）
+ *
+ * 【為什麼從檔案讀】
+ *   package.json 寫 0.1.0、這裡寫 1.0，App 內又沒有版本可看 —— 三處互相矛盾，
+ *   使用者問「哪個才是現在的版本」時沒有答案。
+ *   現在改成讀專案根目錄的 `version.properties`，改版只改那一個檔。
+ *
+ * 【讀不到會怎樣】
+ *   直接讓建置失敗（gradle throw），**不要**退回寫死的預設值 ——
+ *   默默用舊版本號建出來的 APK 會被當成新版本發布，而完全沒有錯誤訊息。
+ */
+def appVersionProps = new Properties()
+def appVersionFile = rootProject.file('../version.properties')
+if (!appVersionFile.exists()) {
+    throw new GradleException("找不到 version.properties（應該在專案根目錄）。版本號必須有單一來源，不能退回預設值。")
+}
+appVersionFile.withInputStream { appVersionProps.load(it) }
+def appVersionName = appVersionProps.getProperty('VERSION_NAME')?.trim()
+def appVersionCode = appVersionProps.getProperty('VERSION_CODE')?.trim()?.toInteger()
+if (!appVersionName || !appVersionCode) {
+    throw new GradleException("version.properties 缺少 VERSION_NAME 或 VERSION_CODE。")
+}
+
 android {
     namespace = "ai.labelbuddy.app"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -26,8 +50,8 @@ android {
         applicationId "ai.labelbuddy.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode appVersionCode
+        versionName appVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

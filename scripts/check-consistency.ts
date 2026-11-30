@@ -58,7 +58,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { BUILD_ID_META_NAME, computeBuildStamp } from './build-stamp.mjs';
+import { APP_VERSION_META_NAME, BUILD_ID_META_NAME, computeBuildStamp, readAppVersion } from './build-stamp.mjs';
 import { readBuildIdFromHtml, readZipEntry } from './lib/zip.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -140,6 +140,44 @@ function parseBuildId(
  */
 function readBuildId(html: string): string | null {
   return readBuildIdFromHtml(html, BUILD_ID_META_NAME);
+}
+
+/**
+ * ★ 版本號（`x-app-version`）—— 2026-11-30 新增。
+ *
+ * 【為什麼要在「一致性檢查」裡另外比這個】
+ *   建置指紋（`x-build-id`）回答的是「三個產物是不是同一份程式碼」，
+ *   但它**含 commit**，所以每提交一次文件就變 → 判準刻意放寬成「內容指紋相同即可」。
+ *
+ *   版本號（`V1.0.0`）回答的是**使用者問的那個問題**：「我手上這個是哪一版」。
+ *   它只隨 `version.properties` 變動，所以可以、也應該嚴格比對：
+ *   三個產物的版本號**必須一字不差**，沒有「內容相同所以算過」這種彈性。
+ *
+ *   實際會踩到的情況：改完 `version.properties` 只 rebuild 了 dist，
+ *   忘了重新部署線上或重打 APK → 使用者下載到的仍是舊版本號，
+ *   而建置指紋檢查**不會**發現（內容指紋只納入 FINGERPRINT_PATHS 的原始碼）。
+ */
+function readAppVersionMeta(html: string): string | null {
+  return readBuildIdFromHtml(html, APP_VERSION_META_NAME);
+}
+
+/**
+ * 比對單一產物的版本號。
+ *
+ * @param expected 期望的字串（含 `V` 前綴，例如 `V1.0.0`）
+ * @returns 該產物的版本字串（供最後彙總）
+ */
+function compareAppVersion(label: string, raw: string | null, expected: string): string | null {
+  if (!raw) {
+    check(`${label} 有版本號標記`, false, '沒有 x-app-version → 這是加版本號之前的舊產物，要重新建置');
+    return null;
+  }
+  check(
+    `${label} 的版本號是 ${expected}`,
+    raw === expected,
+    `是 ${raw} → version.properties 改了但這個產物沒重建／沒部署`
+  );
+  return raw;
 }
 
 /**
@@ -278,6 +316,11 @@ console.log('='.repeat(66));
 const expected = computeBuildStamp(ROOT);
 console.log(`\n  目前原始碼指紋：${expected.id}`);
 
+// 版本號（與指紋不同：這個不含 commit，所以可以嚴格比對，見 readAppVersionMeta 的說明）
+const appVersion = readAppVersion(ROOT);
+const expectedVersion = `V${appVersion.name}`;
+console.log(`  目前版本號：${expectedVersion}（versionCode ${appVersion.code}）`);
+
 /* ── 1. GitHub ───────────────────────────────────────────────────────── */
 section('1. GitHub（原始碼）');
 
@@ -318,6 +361,7 @@ if (!existsSync(distIndex)) {
   check('dist/index.html 存在', true);
   distHtml = readFileSync(distIndex, 'utf8');
   compareStamp('dist', readBuildId(distHtml), expected);
+  compareAppVersion('dist', readAppVersionMeta(distHtml), expectedVersion);
 
   distBundlePath = readBundlePath(distHtml);
   if (distBundlePath) {
@@ -341,6 +385,7 @@ try {
   const res = await fetch(`${APP_URL}/`, { headers: { 'cache-control': 'no-cache' } });
   const html = await res.text();
   compareStamp('線上', readBuildId(html), expected);
+  compareAppVersion('線上', readAppVersionMeta(html), expectedVersion);
 
   liveBundlePath = readBundlePath(html);
   check(
@@ -378,6 +423,7 @@ if (!apkPath) {
   } else {
     const apkHtml = apkIndexHtml.toString('utf8');
     compareStamp('APK', readBuildId(apkHtml), expected);
+    compareAppVersion('APK', readAppVersionMeta(apkHtml), expectedVersion);
 
     const apkBundlePath = readBundlePath(apkHtml);
     check(

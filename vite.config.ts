@@ -2,7 +2,7 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import { defineConfig, type Plugin } from 'vite';
-import { BUILD_ID_META_NAME, computeBuildStamp } from './scripts/build-stamp.mjs';
+import { BUILD_ID_META_NAME, computeBuildStamp, APP_VERSION_META_NAME, readAppVersion } from './scripts/build-stamp.mjs';
 
 /**
  * 允許透過反向代理（Cloudflare Tunnel 等）存取開發伺服器。
@@ -64,9 +64,30 @@ function buildStampPlugin(): Plugin {
   };
 }
 
+/**
+ * 版本號 meta（2026-11-30）。
+ *
+ * ⚠️ 與上面的 `buildStampPlugin` **刻意分開**，差別有兩個：
+ *    ① 沒有 `apply: 'build'` —— 開發模式也要有版本可看，否則
+ *       「本機顯示 V1.0.0、APK 顯示別的東西」這種事永遠測不出來。
+ *    ② 內容**不含 commit** —— 版本號是原始碼的一部分（`version.properties`），
+ *       同一份原始碼永遠得到同一個字串，不會像指紋那樣讓 bundle 的 sha256 漂移。
+ *       所以它可以安全地留在 HTML 裡而不破壞三管道一致性比對。
+ */
+function appVersionPlugin(): Plugin {
+  const version = readAppVersion(import.meta.dirname);
+  return {
+    name: 'labelbuddy-app-version',
+    transformIndexHtml(html) {
+      const meta = `<meta name="${APP_VERSION_META_NAME}" content="V${version.name}" />`;
+      return html.replace('</head>', `    ${meta}\n  </head>`);
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss(), buildStampPlugin()],
+    plugins: [react(), tailwindcss(), buildStampPlugin(), appVersionPlugin()],
     resolve: {
       alias: {
         // 使用 import.meta.dirname 而非 __dirname：

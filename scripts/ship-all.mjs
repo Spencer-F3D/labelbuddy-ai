@@ -196,6 +196,10 @@ if (!SKIP_CHECKS) {
     'check-quiz-sync',
     // 離線分析三方差異（2026-10-07）
     'check-offline-parity',
+    // 版本號一致性（2026-11-30）：package.json ↔ version.properties ↔ gradle。
+    // 放在這裡是因為「版本號不一致」是最容易被忽略、卻直接影響
+    // 「使用者手上是哪一版」的問題 —— 而它在建置與部署過程不會有任何錯誤訊息。
+    'check-version',
   ];
   for (const c of checks) {
     run(NODE, [path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'), `scripts/${c}.ts`]) === 0

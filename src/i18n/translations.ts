@@ -296,6 +296,8 @@ const zhTW = {
   'dev.missing': '未設定',
   'dev.runtime': '執行環境',
   'dev.platform': '平台',
+  /** 版本號（2026-11-30）。人類看的「第幾版」，與下面的建置指紋不同。 */
+  'dev.appVersion': '版本',
   'dev.buildId': '建置指紋',
   'dev.platformNative': 'App（原生）',
   'dev.platformBrowser': '瀏覽器',
@@ -1117,6 +1119,7 @@ const en: Record<TranslationKey, string> = {
   'dev.missing': 'missing',
   'dev.runtime': 'Runtime',
   'dev.platform': 'Platform',
+  'dev.appVersion': 'Version',
   'dev.buildId': 'Build ID',
   'dev.platformNative': 'App (native)',
   'dev.platformBrowser': 'Browser',

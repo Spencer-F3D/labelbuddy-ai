@@ -244,7 +244,9 @@ npm run ship                   # 或雙擊「一鍵同步.bat」
 ### 3.3 AI 供應商
 - 三家輪替：`nvidia` / `gemini` / `openrouter`。排序＝使用率低者優先。
 - ★ **NIM 是文字模型，收不下圖片** → 含圖片的請求必須跳過它
-  （`orderedProviders(hasClientKey, hasImage)`）。
+  （實際簽名是 `orderedProviders(hasImage = false)`，只有一個參數；
+  「前端自備金鑰」那條路徑已於 2026-11-27 移除，舊文件寫的
+  `orderedProviders(hasClientKey, hasImage)` 已過時）。
 - NIM 加速關鍵：`reasoning_effort: 'low'`（6.67s → 2.71s）。
   `z-ai/glm-5.3-flash` 要 33 秒，已從鏈上移除。
 - **Gemini 在中國澳門被區域封鎖**（已定案，換帳號無用，不要重查）。
@@ -1261,3 +1263,18 @@ handler 簽名拿不到 URL → `worker.ts` 與 `server.ts` 都改成
 **怎麼驗證**：`npm run lint` 綠燈；`npm run verify:all` 全過（offline-parity 17/17）；實測 curl 連打 13 次第 6 次起 429 + Retry-After 遞減、GET 端點不受影響；Tabbit 瀏覽器實測（390×844）——雲端模式麥克鈕出現（60px 高、hint 顯示）、點擊進入聆聽態（aria-pressed=true）、再點收回、local_only 模式按鈕正確隱藏；`ship-all.mjs` 全過、`check:consistency` **15 項全過**（GitHub=787b658、線上 bundle index-BWU2xlM9.js、APK 營養放大鏡_20261128.apk，指紋 787b658+f2b788d2eb23 三者一致）。
 
 **還沒做／有疑問**：`motion` 依賴未使用可移除；AI 生成文案 360px 孤行未根治；限流狀態在記憶體（Worker isolate 重啟重置，粗閘可接受）；`qa.voiceUnsupported` 目前無使用點（不支援時按鈕整個不渲染）——若要讓長者知道「為什麼沒有麥克鈕」可改為顯示該訊息。
+
+### 2026-11-30（15:05）版本号单一来源 V1.0.0 + 文件批次（批次 C）
+
+**做了什麼**：
+1. **版本號統一（`version.properties` 為唯一來源）**：新建根目錄 `version.properties`（`VERSION_NAME=1.0.0`、`VERSION_CODE=1`）。三個地方改成從它派生 —— `package.json` 的 `version`、`android/app/build.gradle` 的 `versionName`/`versionCode`（gradle 直接讀 `../version.properties`，讀不到就 `throw GradleException`，**刻意不退回預設值**）、HTML 的 `<meta name="x-app-version" content="V1.0.0">`（`vite.config.ts` 新增 `appVersionPlugin`）。原本 `package.json` 寫 `0.1.0`、gradle 寫 `1.0`、App 內完全看不到，三處互相矛盾。
+2. **`x-app-version` 與 `x-build-id` 刻意分開**：前者回答「這是第幾版」（只有改 version.properties 才變），後者回答「用哪一份程式碼建的」（含 commit）。因為前者不含 commit，可以嚴格比對 —— `check-consistency` 對 dist／線上／APK 三處逐一驗 `V1.0.0` 一字不差；同時把 `version.properties` 納入 `x-build-id` 的內容指紋（meta 只寫在 HTML、不在 bundle，光比 bundle sha256 抓不到「改了版本號沒重新部署」）。
+3. **開發者面板**：`DeveloperPanel.tsx` 新增 `getAppVersion()`，在「建置指紋」上方顯示「版本 V1.0.0」；i18n 新增 `dev.appVersion`（版本／Version）。`appVersionPlugin` **刻意不設 `apply: 'build'`**，開發模式也有版本可看 —— 否則「本機與 APK 版本不一致」這種事永遠測不出來。
+4. **新增 `scripts/check-version.ts`**（10 條檢查）：version.properties 格式、package.json 同步、gradle 真的是從檔案讀而非寫死數字、面板有讀 meta、vite 有註冊 plugin 且非 build-only、i18n 中英兩份齊全。已納入 `verify:all`（第 14 關）與 `ship-all.mjs` 步驟 1。
+5. **文件批次**：`README.md` 新增 §11.1「版本號（Vx.y.z）」（唯一來源表、兩個 meta 的差異表、改版流程、為什麼 APK 檔名不改）；§7 npm 指令表補 `check:version`（40 個 script）；§15 verify:all 13→14 關；§8 API body 明寫是 `localOnly: boolean` 而非 `analysisMode` 字串；§安全節補輸入長度上限、本機/線上行為收斂、Gemini 金鑰改走標頭、限流改讀 `cf.clientIp`；目錄結構行數更新。`.env.example` 從「雙供應商」改成三家（補 NVIDIA 段）、補速率限制／OCR／開發伺服器三節完整說明。`AI_COLLAB.md` §3.3 修正 `orderedProviders` 簽名（舊文件寫 `(hasClientKey, hasImage)`，實際是 `(hasImage = false)`）。
+
+**為什麼**：使用者要求「版本名稱統一改為 Vx.x.x 格式」，並且要能回答「我手機上裝的是哪一版」——原本只能靠 APK 檔名日期猜，而檔名日期是**建置日**不是版本（同一天 build 兩次檔名一樣、不同天 build 同一個 commit 檔名不同）。
+
+**怎麼驗證**：`npx tsc --noEmit` 綠燈；`npm run verify:all` **19 項失敗 0**（含新增 check:version 10/10）；`npx vite build` 後 `dist/index.html` 同時有 `x-build-id` 與 `x-app-version content="V1.0.0"`；dev server 實測（PORT=3123）回應 HTML 同樣帶 `x-app-version="V1.0.0"`（證明非 build-only）。
+
+**還沒做／有疑問**：APK 檔名刻意**沒有**改成 Vx.x.x —— `build-apk.mjs` 的 `cleanOldApks()` 與 `check-consistency.ts` 的 `APK_PATTERNS` 都依賴 `營養放大鏡_YYYYMMDD.apk` 這個模式，改名會讓舊 APK 不再被清、終檢找不到產物；版本改由面板與 HTML meta 呈現。若真要檔名帶版本，需同時改這三處並處理「同一天多版」的清理語意。

@@ -37,6 +37,24 @@ import { isNativeTts, canSpeak } from '../utils/tts';
 import { getBrowserOcrState, getLastOcrDiagnostics } from '../ocr/ocrBrowser';
 
 /**
+ * 讀取「這是第幾版」（2026-11-30）。
+ *
+ * ⚠️ 與 `getBuildId()` 是**兩個不同的問題**，不要合併：
+ *   - `x-build-id`   → 「這份產物是用哪一份程式碼建的」（每次提交都變，含 commit）
+ *   - `x-app-version` → 「這是第幾版」（人看的，改 `version.properties` 才變）
+ *   使用者問的通常是後者；維護者排查三管道是否同步才需要前者。
+ *
+ * 顯示成 `V1.0.0`（檔案裡存 `1.0.0`，V 只在顯示時加，避免有人把 V 一起寫進設定檔）。
+ * 開發模式同樣有這個 meta（`vite.config.ts` 的 `appVersionPlugin` 沒有 build-only），
+ * 所以本機看到的版本與 APK、線上應一致 —— 讀不到才是異常，要說出來。
+ */
+function getAppVersion(): string {
+  if (typeof document === 'undefined') return '—';
+  const el = document.querySelector('meta[name="x-app-version"]');
+  return el?.getAttribute('content') || '（讀不到版本）';
+}
+
+/**
  * 讀取「執行中的這一份」的建置指紋。
  *
  * ⚠️ 從 `<meta name="x-build-id">` 讀，**不是**用 Vite 的 `define` 注入成常數。
@@ -334,6 +352,9 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
                 現在 APK／線上網站的首頁都帶著同一個 `<meta name="x-build-id">`，
                 面板直接把執行中的這一份顯示出來。
                 ⚠️ 值本身不翻譯 —— 它是識別碼，不是給人讀的句子。 */}
+            {/* ★ 版本號（2026-11-30）。放在建置指紋之前 —— 使用者先想知道
+                「這是哪一版」，只有排查問題時才需要看指紋。 */}
+            {row(t('dev.appVersion'), getAppVersion())}
             {row(t('dev.buildId'), getBuildId())}
             {row(t('dev.speech'), !canSpeak() ? t('dev.speechNone') : isNativeTts() ? t('dev.speechNative') : t('dev.speechWeb'))}
             {/*

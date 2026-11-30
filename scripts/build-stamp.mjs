@@ -56,6 +56,13 @@ import path from 'node:path';
  */
 const FINGERPRINT_PATHS = [
   'index.html',
+  // ★ 版本號來源（2026-11-30）。為什麼要進指紋：
+  //   `x-app-version` meta 是寫在 **HTML** 裡、不在 JS bundle 裡，
+  //   所以「改了版本號但只 rebuild 沒重新部署」這種事，
+  //   bundle 的 sha256 比對**完全看不出來**（bundle 一模一樣）。
+  //   把 version.properties 納入指紋後，只要版本號一改，
+  //   三個產物的 x-build-id 就會全部對不上 → 逼你重建全部。
+  'version.properties',
   'worker.ts',
   'server.ts',
   'package.json',
@@ -179,3 +186,51 @@ export function computeBuildStamp(root) {
 
 /** 寫進 `dist/index.html` 的 meta 名稱（三個產物都靠它自我識別） */
 export const BUILD_ID_META_NAME = 'x-build-id';
+
+/**
+ * 版本號 meta 的名稱（2026-11-30）。
+ *
+ * ⚠️ 與 `x-build-id` 是**兩個不同的東西**，不要合併：
+ *   - `x-build-id` ＝「這份產物是用哪一份程式碼建的」（含 commit，每次提交都變）
+ *   - `x-app-version` ＝「這是第幾版」（人看的，只有改 `version.properties` 才變）
+ *   前者用來判斷三管道是否同步；後者用來回答「我手上這個是哪一版」。
+ */
+export const APP_VERSION_META_NAME = 'x-app-version';
+
+/**
+ * 讀取 `version.properties`（版本號的唯一來源）。
+ *
+ * 【為什麼要有這個函式】
+ *   版本號原本散在三處且互相矛盾：`package.json` 寫 `0.1.0`、
+ *   `android/app/build.gradle` 寫 `1.0`、App 內完全看不到。
+ *   使用者問「哪個才是現在的版本」時，沒有任何一個位置能給出可信答案。
+ *   → 改為單一來源，`package.json`、gradle、HTML meta 都從這裡派生。
+ *
+ * ⚠️ 讀不到就直接丟錯，**不要**回傳預設值。
+ *    默默用舊版本號建出來的產物會被當成新版本發布，而且沒有任何錯誤訊息 ——
+ *    這正是本專案一再發生的那類 bug。
+ *
+ * @param {string} root 專案根目錄
+ * @returns {{ name: string, code: number }}
+ */
+export function readAppVersion(root) {
+  const file = path.join(root, 'version.properties');
+  if (!existsSync(file)) {
+    throw new Error(`找不到 version.properties（${file}）。版本號必須有單一來源。`);
+  }
+  const text = readFileSync(file, 'utf8');
+  const pick = (key) => {
+    const m = text.match(new RegExp(`^\\s*${key}\\s*=\\s*(.+?)\\s*$`, 'm'));
+    return m ? m[1].trim() : '';
+  };
+  const name = pick('VERSION_NAME');
+  const codeRaw = pick('VERSION_CODE');
+  if (!/^\d+\.\d+\.\d+$/.test(name)) {
+    throw new Error(`version.properties 的 VERSION_NAME 必須是 x.y.z（目前是 "${name}"）。`);
+  }
+  const code = Number(codeRaw);
+  if (!Number.isInteger(code) || code < 1) {
+    throw new Error(`version.properties 的 VERSION_CODE 必須是正整數（目前是 "${codeRaw}"）。`);
+  }
+  return { name, code };
+}
