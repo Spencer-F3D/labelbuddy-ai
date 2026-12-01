@@ -1,7 +1,7 @@
 {
   "name": "labelbuddy-ai",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "scripts": {
     "predev": "node scripts/copy-ocr-assets.mjs",
@@ -17,6 +17,8 @@
     "worker:secrets": "wrangler secret put OPENROUTER_API_KEY",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "lint": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "ocr:assets": "node scripts/copy-ocr-assets.mjs",
     "ocr:smoke": "esbuild scripts/ocr-smoke.ts --bundle --platform=node --format=esm --packages=external --outfile=.ocr-smoke.mjs --log-level=error && node .ocr-smoke.mjs",
     "verify:conditions": "esbuild scripts/verify-condition-keywords.ts --bundle --platform=node --format=esm --packages=external --outfile=.verify-conditions.mjs --log-level=error && node .verify-conditions.mjs",
@@ -43,7 +45,7 @@
     "check:layout": "node scripts/check-layout-senior.mjs",
     "check:ui": "node scripts/check-ui-cjk.mjs",
     "preview:labels": "node scripts/preview-sample-labels.mjs",
-    "verify:all": "npm run lint && npm run verify:conditions && npm run check:i18n && npm run check:joins && npm run check:cache && npm run check:diet && npm run check:mode && npm run check:lookup && npm run check:quiz && npm run check:learn && npm run check:privacy && npm run check:bank && npm run check:parity && npm run check:version"
+    "verify:all": "npm run lint && npm run test && npm run verify:conditions && npm run check:i18n && npm run check:joins && npm run check:cache && npm run check:diet && npm run check:mode && npm run check:lookup && npm run check:quiz && npm run check:learn && npm run check:privacy && npm run check:bank && npm run check:parity && npm run check:version"
   },
   "dependencies": {
     "@capacitor-community/text-to-speech": "^8.0.2",
@@ -70,6 +72,7 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
     "wrangler": "^4.142.0",
     "ws": "^8.22.0"
   }

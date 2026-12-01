@@ -179,7 +179,7 @@ npm run start   # node dist/server.cjs（提供 dist 靜態檔 + /api/*）
 
 ## 7. npm 指令總表
 
-40 個 script（package.json 實測），按用途分組：
+42 個 script（package.json 實測），按用途分組：
 
 **開發／建置**
 | 指令 | 內容 |
@@ -189,6 +189,8 @@ npm run start   # node dist/server.cjs（提供 dist 靜態檔 + /api/*）
 | `start` | `node dist/server.cjs` |
 | `preview` | `vite preview` |
 | `lint` | `tsc --noEmit`（型別檢查） |
+| `test` | `vitest run`（單元測試，見 §7.1） |
+| `test:watch` | `vitest`（改檔自動重跑） |
 | `launch` / `phone` | 局網直開 / Cloudflare tunnel 手機試用 |
 
 **Worker（Cloudflare）**
@@ -199,7 +201,7 @@ npm run start   # node dist/server.cjs（提供 dist 靜態檔 + /api/*）
 | `worker:secrets` | `wrangler secret put OPENROUTER_API_KEY` |
 
 **驗證（見 §15）**
-`verify:conditions`、`check:i18n`、`check:cache`、`check:diet`、`check:mode`、`check:lookup`、`check:quiz`、`check:learn`、`check:privacy`、`check:bank`、`check:parity`、`check:version`、`check:joins`、`check:consistency`、`verify:all`（= lint + 前述 13 項；`check:joins` 需 dev server，不進 `verify:all`）
+`test`、`verify:conditions`、`check:i18n`、`check:cache`、`check:diet`、`check:mode`、`check:lookup`、`check:quiz`、`check:learn`、`check:privacy`、`check:bank`、`check:parity`、`check:version`、`check:joins`、`check:consistency`、`verify:all`（= lint + test + 前述 13 項；`check:joins` 需 dev server，不進 `verify:all`）
 
 **瀏覽器型驗證（要 dev server 在跑，不進 verify:all）**
 | 指令 | 內容 |
@@ -217,6 +219,43 @@ npm run start   # node dist/server.cjs（提供 dist 靜態檔 + /api/*）
 | `apk` | `node scripts/build-apk.mjs`（見 §12） |
 | `ship` | `node scripts/ship-all.mjs`（見 §11） |
 | `preview:labels` | 示範標籤預覽 |
+
+### 7.1 單元測試（vitest）
+
+**2026-12-01 起**有單元測試框架。在這之前專案只有「型別檢查 + 33 支專用腳本」，
+沒有辦法測「一個純函式餵某個輸入會回什麼」—— 那些腳本是比對整份產物，
+要驗一個邊界條件就得改整條管線。
+
+只用 **vitest 一個 devDependency**。
+
+```bash
+npm run test        # vitest run（單次，CI／verify:all 用這個）
+npm run test:watch  # vitest（改檔自動重跑，開發時用）
+```
+
+| 項目 | 設定 | 為什麼 |
+| --- | --- | --- |
+| 設定檔 | 根目錄 `vitest.config.ts`，**不共用 `vite.config.ts`** | 後者載入 React/Tailwind plugin，且在載入時就執行 `computeBuildStamp()`（會呼叫 git）；被測的是純函式，不需要 DOM |
+| 環境 | `environment: 'node'` | 同上，被測模組沒有任何瀏覽器 API |
+| `globals` | `false` | 讓 `tsc --noEmit` 不必額外設定 `types`、不與既有的 `types: [vite/client]` 衝突；測試檔明確 `import { describe, it, expect }` |
+| 收檔範圍 | `**/__tests__/**/*.test.ts` | 刻意用嚴格 glob：`scripts/` 下 30 餘支 `check-*` / `verify-*` 是 CLI，import 即執行、部分需要網路，絕不能被誤收 |
+
+**現有測試檔**
+
+| 檔案 | 測什麼 |
+| --- | --- |
+| `server/__tests__/inputLimits.test.ts` | 輸入上限常數值（500/20000/30/40）、`checkLength`/`checkCount` 邊界、`fenceUserText` 圍欄 |
+| `server/__tests__/labelParser.test.ts` | 營養標示解析：單位換算、OCR 雜訊、區段切分、誠實門檻、品名抽取、過敏原否定詞 |
+
+**`it.fails` 的用法（重要）**
+
+已知但**這次不修**的缺陷用 `it.fails` 標記，而不是註解掉或寫成「預期結果」：
+
+- 測試會通過（因為它「預期失敗」），所以 CI 是綠的；
+- 一旦有人修好，測試會**變成紅燈** —— 逼迫修改者把它改回 `it` 並更新期望值；
+- 缺陷的存在因此有可執行的紀錄，而不是只有一行會被忽略的註解。
+
+目前有 2 條：`fenceUserText` 圍欄可被使用者輸入繞過、尾端 O 誤認不修正（`19O` → `19`）。
 
 ---
 
@@ -363,8 +402,8 @@ localStorage 一覽（清除資料功能會按前綴全部清掉）：
 **唯一來源是專案根目錄的 `version.properties`**（2026-11-30 起）：
 
 ```properties
-VERSION_NAME=1.0.0     # 顯示時前面加 V → V1.0.0
-VERSION_CODE=1         # Android 判斷新舊用，只能往上加
+VERSION_NAME=1.0.1     # 顯示時前面加 V → V1.0.1
+VERSION_CODE=2         # Android 判斷新舊用，只能往上加
 ```
 
 三個地方都從它派生，**不要手改**這三處的版本字串：
@@ -373,7 +412,7 @@ VERSION_CODE=1         # Android 判斷新舊用，只能往上加
 | --- | --- | --- |
 | `package.json` 的 `version` | 手動同步（`check:version` 會比對） | `npm`、Node 工具 |
 | `android/app/build.gradle` 的 `versionName`/`versionCode` | gradle 讀 `../version.properties` | Android 安裝器、設定頁 |
-| `<meta name="x-app-version" content="V1.0.0">` | `vite.config.ts` 的 `appVersionPlugin` | App 內「開發者面板 → 版本」 |
+| `<meta name="x-app-version" content="V1.0.1">` | `vite.config.ts` 的 `appVersionPlugin` | App 內「開發者面板 → 版本」 |
 
 **⚠️ 與 `x-build-id` 是兩回事，不要合併**：
 
@@ -455,9 +494,9 @@ npm run apk    # node scripts/build-apk.mjs
 
 ## 15. 驗證體系
 
-**無單元測試框架**；驗證= 型別檢查 + 33 支專用腳本（golden fixture 比對 + CDP 瀏覽器巡檢）。
+驗證＝ 型別檢查 + **單元測試** + 33 支專用腳本（golden fixture 比對 + CDP 瀏覽器巡檢）。
 
-- **`npm run verify:all`**（14 關，2026-11-30 全綠）：`lint` → `verify:conditions`（病症關鍵字 ↔ 後端比對同步）→ `check:i18n`（中文漏進英文/缺鍵）→ `check:joins`（英文拼接空格）→ `check:cache`（快取鍵含身分/mode）→ `check:diet`（紀錄語言）→ `check:mode`（三模式常數一致）→ `check:lookup`（lookup 鍵）→ `check:quiz`（題庫鍵）→ `check:learn`（學堂內容映射）→ `check:privacy`（prompt 不外洩病史原文）→ `check:bank`（線上/本機題庫同步）→ `check:parity`（**後端 API ＝ 前端純函式 ＝ 重構前 golden**，32 組 fixture、18 欄位齊全、ocr_failed 不捏造、離線模組零 node 依賴）→ `check:version`（版本號單一來源：`version.properties` ↔ `package.json` ↔ gradle 不是寫死的）。
+- **`npm run verify:all`**（15 關，2026-12-01 全綠）：`lint` → `test`（vitest，62 passed + 2 expected fail，見 §7.1）→ `verify:conditions`（病症關鍵字 ↔ 後端比對同步）→ `check:i18n`（中文漏進英文/缺鍵）→ `check:joins`（英文拼接空格）→ `check:cache`（快取鍵含身分/mode）→ `check:diet`（紀錄語言）→ `check:mode`（三模式常數一致）→ `check:lookup`（lookup 鍵）→ `check:quiz`（題庫鍵）→ `check:learn`（學堂內容映射）→ `check:privacy`（prompt 不外洩病史原文）→ `check:bank`（線上/本機題庫同步）→ `check:parity`（**後端 API ＝ 前端純函式 ＝ 重構前 golden**，32 組 fixture、18 欄位齊全、ocr_failed 不捏造、離線模組零 node 依賴）→ `check:version`（版本號單一來源：`version.properties` ↔ `package.json` ↔ gradle 不是寫死的）。
 - **瀏覽器型**（dev server 在 3000 時手動跑）：`check:layout`（360×640 長者字級版面稽核）、`measure:onboarding`（引導頁 8 頁捲動提示斷言）、`check:ui`、`check:conditions-ui`、`check:tts`。
 - **`check:consistency`**：三管道指紋比對（見 §11）。
 - 基線參考：360×640 `check:layout` 目前僅剩 4 筆「孤行」警告，來源是**雲端 AI 生成的文案**（`label_reading_tip`/`alternative_advice` 在 19px/286px 框的固有現象），非硬編碼缺陷，屬已知非阻塞項。

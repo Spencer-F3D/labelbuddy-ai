@@ -169,8 +169,16 @@ npm run ship                   # 或雙擊「一鍵同步.bat」
 
 ## 2. 目前狀態（**每次改完請更新這一節**）
 
-- 最後更新：2026-10-07 18:00
+- 最後更新：2026-12-01 22:15（版本 V1.0.1）
 - 最新 commit：見 `git log -1`
+- ★ **2026-12-01 新增**：**單元測試框架（vitest）**。在這之前專案只有「型別檢查 ＋ 33 支專用腳本」，
+  沒辦法測「一個純函式餵某個輸入會回什麼」。新增 `vitest.config.ts`、`npm run test` / `test:watch`，
+  並納入 `verify:all`（現在 **15 關**）。首批 2 個測試檔 64 條（**62 passed ＋ 2 expected fail**）。
+  **寫測試的過程抓到一個真實 bug**：`FIELD_RULES` 的鈉只收簡體形近字「纳」(U+7EB3)，
+  漏了「鈉」(U+9209)、「钠」(U+94A0)、「納」(U+7D0D) —— 而註解寫著「兩個都收」。已修，並用四種寫法的
+  測試釘住（`server/__tests__/labelParser.test.ts`）。詳見第 4 節最新一則。
+- ★ **版本號 1.0.0 → 1.0.1**（`VERSION_CODE` 1 → 2）：本次有程式碼改動（多一個 runtime 行為：鈉的形近字），
+  依語意化版本屬 **patch**。APK 檔名**仍維持** `營養放大鏡_YYYYMMDD.apk` 日期制（理由見 §4 2026-11-30 那則）。
 - ★ **2026-10-07 新增**：結果頁「學一個小知識」卡片（原理 ＋ 自我檢核），
   新增端點 `POST /api/quiz-question`（含同意閘門）、題庫加 `labelKeys`/`source`/`en`、
   新增 `card-shopping-5`。**`local_only` 隱私文案已誠實化**（不再寫「完全不連網」）。詳見第 4 節最新一則。
@@ -1278,3 +1286,42 @@ handler 簽名拿不到 URL → `worker.ts` 與 `server.ts` 都改成
 **怎麼驗證**：`npx tsc --noEmit` 綠燈；`npm run verify:all` **19 項失敗 0**（含新增 check:version 10/10）；`npx vite build` 後 `dist/index.html` 同時有 `x-build-id` 與 `x-app-version content="V1.0.0"`；dev server 實測（PORT=3123）回應 HTML 同樣帶 `x-app-version="V1.0.0"`（證明非 build-only）；`node scripts/ship-all.mjs` 六步全過，`check:consistency` **18 項全過**（GitHub=da3e8bd、線上 bundle `index-nOtOBJzw.js`、APK 營養放大鏡_20261130.apk，指紋 `da3e8bd+1839199eccbb` 三者一致，版本號三處皆 `V1.0.0`）。
 
 **還沒做／有疑問**：APK 檔名刻意**沒有**改成 Vx.x.x —— `build-apk.mjs` 的 `cleanOldApks()` 與 `check-consistency.ts` 的 `APK_PATTERNS` 都依賴 `營養放大鏡_YYYYMMDD.apk` 這個模式，改名會讓舊 APK 不再被清、終檢找不到產物；版本改由面板與 HTML meta 呈現。若真要檔名帶版本，需同時改這三處並處理「同一天多版」的清理語意。
+
+### 2026-12-01（22:15）單元測試框架 vitest ＋ 修掉「鈉」只收一個字的真實 bug（V1.0.1）
+
+**做了什麼**：
+1. **引入 vitest（唯一的測試框架，只用 1 個 devDependency）**：新增根目錄 `vitest.config.ts`。**刻意不共用 `vite.config.ts`** —— 後者載入 React/Tailwind plugin，且在載入時就執行 `computeBuildStamp()`（會呼叫 git）；被測的是純函式，不需要 DOM。`globals: false` 讓 `tsc --noEmit` 不必額外設定 `types`、不與既有的 `"types": ["vite/client"]` 衝突。收檔範圍用嚴格 glob `**/__tests__/**/*.test.ts`，**刻意避免誤收 `scripts/` 下 30 餘支 `check-*`／`verify-*`**（那些是 CLI，import 即執行、部分要網路）。
+2. **兩個測試檔共 64 條**：`server/__tests__/inputLimits.test.ts`（21 條：上限常數值 500/20000/30/40、`checkLength`/`checkCount` 邊界、`fenceUserText` 圍欄）、`server/__tests__/labelParser.test.ts`（43 條：單位換算 mg↔g／千分位／逗號當小數點、OCR 雜訊含全形數字與 l/I/o/O 誤認與形近字、區段切分讓成分表數字不被誤讀、誠實門檻 <3 欄位或非食品要 ok=false、缺漏欄位補 0、品名抽取雜訊白名單、過敏原否定詞「無花生」、普林/磷鉀推斷、退化輸入）。
+3. **接線**：`package.json` 新增 `"test": "vitest run"`、`"test:watch": "vitest"`，並把 `test` 插進 `verify:all` 的 `lint` 之後（現在 15 關）。
+4. **版本號 1.0.0 → 1.0.1、`VERSION_CODE` 1 → 2**（使用者授權由我決定策略）：本次多了一個 runtime 行為（鈉的形近字）且無破壞性變更，依語意化版本屬 patch。`version.properties`（唯一來源）與 `package.json` 同步，`check:version` 10/10 通過。
+5. **修掉一個真實 bug（見下）**，並用 `it.fails` 記錄另一個不修的缺陷。
+6. **文件**：`README.md` 新增 §7.1「單元測試（vitest）」（為什麼獨立設定檔、`globals:false` 的理由、`it.fails` 的用法）、§7 script 總數 40→42 並補 `test`/`test:watch` 兩列、§15 驗證體系「無單元測試框架」改為 15 關並補 `test`、§11.1 版本範例改為 1.0.1。`AI_COLLAB.md` 本則與 §2。
+
+**為什麼**：使用者要求「找一個可以優化的地方並做出來」，選單元測試的理由是 —— 這專案的 33 支腳本全是「比對整份產物」，要驗一個邊界條件就得改整條管線；`labelParser.ts` 是**純函式、卻是全 App 判斷「這包能不能吃」的源頭**，它錯了（例如鈉讀成 0）不會有任何錯誤訊息，只會給出錯誤建議。這是風險最高、成本最低的一塊。
+
+**★ 寫測試的過程抓到一個真實 bug（這是選這個任務最好的回報）**：
+
+`server/labelParser.ts` 的 `FIELD_RULES` 原本是 `{ field: 'sodiumMg', keys: ['鈉', '纳', 'sodium'], expected: 'mg' }`，上方註解卻寫「鈉與『納』形近，OCR 很常認錯，**兩個都收**」—— 註解與程式碼不一致，而且不會有任何錯誤訊息。
+
+四個字的碼位（字形極像，只看畫面分不出來，這是它容易被漏掉的原因）：
+
+| 字 | 碼位 | 是什麼 | 原本在清單裡嗎 |
+| --- | --- | --- | --- |
+| 鈉 | U+9209 | 繁體正確字 | ❌ |
+| 钠 | U+94A0 | 簡體正確字 | ❌ |
+| 納 | U+7D0D | 繁體形近字（OCR 誤讀） | ❌ |
+| 纳 | U+7EB3 | 簡體形近字（OCR 誤讀） | ✅ 只有這個 |
+
+**影響**：繁體標籤（台灣／香港的主要情境）若 OCR 把「鈉」讀成「納」、或簡體標籤寫正確的「钠」，**鈉完全讀不到**。而鈉是本專案最關鍵的欄位之一（高血壓／腎臟病使用者靠它判斷）—— 讀不到不是「顯示空白」，是 `profile.sodiumMg` 缺席後被當成「沒問題」，讓高血壓使用者收到「這個很適合您」的錯誤建議。
+
+**修法**：改成 `keys: ['鈉', '钠', '纳', '納', 'sodium']`。安全性理由：這裡只比對 `extractNutritionRegion()` 切出的**營養標示區段內**的行，「採納／容納」不會出現在那裡。測試用四種寫法逐一斷言（失敗訊息會印出碼位，避免下次又只看字形看錯）。
+
+**另一條已知但這次不修的缺陷（用 `it.fails` 記錄，不註解掉）**：`repairDigitConfusions()` 的規則是 `.replace(/(?<=\d)[oO](?=\d)/g, '0')` —— **O 前後都必須是數字**，所以「19O」這種**結尾**的 O 不會被修正，解析成 `19` 而不是 `190`，**誤差 10 倍且無錯誤訊息**。不順手修的理由：放寬會誤傷 `19oz`／`2OZ`，安全修法是「O 後接單位字元或字串結尾才修」，需與 `readValueAfter()` 的單位偵測一起改，屬獨立改動。用 `it.fails` 的好處是：修好後測試會**變成紅燈**，逼迫修改者把它改回 `it` 並更新期望值 —— 缺陷因此有可執行的紀錄，而不是一行會被忽略的註解。
+
+**怎麼驗證**：`npx vitest run` → `Test Files 2 passed (2)`、`Tests 62 passed | 2 expected fail (64)`（238ms）；`npx tsc --noEmit` exit 0；`npm run verify:all` **15 關全綠 exit 0**（`test` 已含在其中）；`npm run check:version` 10 通過 / 0 失敗（V1.0.1、versionCode 2）。
+
+**還沒做／有疑問**：
+- `fenceUserText()` 圍欄可被使用者輸入繞過（`<<<LABEL_END>>>` 能提前閉合）—— 已用 `it.fails` 記錄，修法是改 nonce 或轉義 `<<<`。
+- 尾端 O 不修正（同上，`it.fails`）。
+- 目前只涵蓋 `server/` 兩個純函式模組；`src/` 下的純邏輯（如 `src/utils/` 的飲食紀錄、快取鍵）還沒有測試，那些目前靠 `check:*` 腳本守著。
+- `labelParser.ts` 的「品名抽取雜訊白名單」是逐字列舉的，新增符號要記得補（測試會提示，但補法仍是手動）。

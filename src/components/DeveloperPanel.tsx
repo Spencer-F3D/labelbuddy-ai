@@ -44,7 +44,7 @@ import { getBrowserOcrState, getLastOcrDiagnostics } from '../ocr/ocrBrowser';
  *   - `x-app-version` → 「這是第幾版」（人看的，改 `version.properties` 才變）
  *   使用者問的通常是後者；維護者排查三管道是否同步才需要前者。
  *
- * 顯示成 `V1.0.0`（檔案裡存 `1.0.0`，V 只在顯示時加，避免有人把 V 一起寫進設定檔）。
+ * 顯示成 `V1.0.1`（檔案裡存 `1.0.1`，V 只在顯示時加，避免有人把 V 一起寫進設定檔）。
  * 開發模式同樣有這個 meta（`vite.config.ts` 的 `appVersionPlugin` 沒有 build-only），
  * 所以本機看到的版本與 APK、線上應一致 —— 讀不到才是異常，要說出來。
  */

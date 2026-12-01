@@ -69,7 +69,7 @@ function buildStampPlugin(): Plugin {
  *
  * ⚠️ 與上面的 `buildStampPlugin` **刻意分開**，差別有兩個：
  *    ① 沒有 `apply: 'build'` —— 開發模式也要有版本可看，否則
- *       「本機顯示 V1.0.0、APK 顯示別的東西」這種事永遠測不出來。
+ *       「本機顯示 V1.0.1、APK 顯示別的東西」這種事永遠測不出來。
  *    ② 內容**不含 commit** —— 版本號是原始碼的一部分（`version.properties`），
  *       同一份原始碼永遠得到同一個字串，不會像指紋那樣讓 bundle 的 sha256 漂移。
  *       所以它可以安全地留在 HTML 裡而不破壞三管道一致性比對。
