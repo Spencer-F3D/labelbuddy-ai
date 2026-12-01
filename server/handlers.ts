@@ -103,6 +103,7 @@ import {
   fenceUserText,
   lengthViolationResponse,
 } from './inputLimits';
+import { invalidVitalsFields, parseFiniteNumber, vitalsCacheFingerprint } from './numericInput';
 import type { DataHandling, SeniorPhysicalIndicators } from '../src/types';
 
 /** 極薄的 Express 相容層。只實作 handler 實際用到的兩個方法。 */
@@ -236,6 +237,45 @@ export async function handleAnalyzeLabel(body: any, headers: Headers, deps: Core
       }
     }
 
+    /**
+     * ★ 2026-12-01（審查報告 AC-2 / BF-6、BF-7）：**`vitals` 的驗證與快取指紋**。
+     *
+     * 【BF-7：`Number(null) === 0`】
+     *   舊寫法用 `!Number.isFinite(Number(vitals[f]))` 驗數字，而
+     *   `Number(null)`、`Number('')`、`Number('   ')` 全部等於 0、而且
+     *   `0` 是有限數字 —— 所以「欄位清空」會被**當成 0 收下**，
+     *   然後把「血糖 0」原封不動寫進提示詞，模型只能照著 0 解釋。
+     *   現在改用 `parseFiniteNumber()`（見 `server/numericInput.ts`），
+     *   `null`／空字串／純空白／布林／物件一律視為「沒有值」。
+     *
+     * 【BF-6：`vitals` 不在快取鍵裡】
+     *   舊的快取鍵只有 ocrText + conditions + profile + mode + lang。
+     *   同一個人在**不同血壓**下掃同一包餅乾，第二次會直接吃到第一次的快取，
+     *   回傳「以你當時的血壓來說…」的舊結論，而且 `cached: true` 看起來一切正常。
+     *   這裡產生一份 `vitalsFingerprint` 併進鍵值；沒帶 vitals 時固定是 `none`，
+     *   所以「原本就不帶 vitals 的請求」鍵值不變（不會讓既有快取全部失效一次）。
+     */
+    if (vitals !== undefined && vitals !== null) {
+      if (typeof vitals !== 'object' || Array.isArray(vitals)) {
+        return res.status(400).json({
+          error: 'INVALID_VITALS',
+          message: '身體量測數據的格式不正確，請重新整理頁面再試一次。',
+          fields: ['vitals'],
+        });
+      }
+      const badVitals = invalidVitalsFields(vitals);
+      if (badVitals.length > 0) {
+        return res.status(400).json({
+          error: 'INVALID_VITALS',
+          message: '身體量測數據的數字不完整，請重新輸入再試一次。',
+          fields: badVitals,
+        });
+      }
+    }
+    // 用**正規化後**的數值組指紋："158" 與 158 必須是同一個鍵。
+    // 邏輯與測試都在 `server/numericInput.ts`（vitalsCacheFingerprint）。
+    const vitalsFingerprint = vitalsCacheFingerprint(vitals);
+
     // 只有前端明確帶 localOnly:false（使用者按下了「允許上傳雲端」）才允許呼叫雲端。
     // 預設值刻意設為「不允許」，避免任何未預期的上傳。
     const allowCloud = localOnly === false;
@@ -315,7 +355,11 @@ export async function handleAnalyzeLabel(body: any, headers: Headers, deps: Core
     }
 
     let vitalText = '';
-    if (vitals && vitals.systolicBp) {
+    // ★ 2026-12-01（AC-2）：判斷式改成「有沒有值」而不是「真不真」。
+    //   舊寫法 `vitals.systolicBp` 對 0 是 falsy —— 但 0 現在是**通過驗證的
+    //   合法數值**（使用者真的可能量到 0？至少系統不該替他把整段量測吃掉、
+    //   默默當成「沒量」）。有沒有填看 `!= null`，值好不好留給規則引擎講。
+    if (vitals && vitals.systolicBp != null) {
       const timing = vitals.bloodSugarTiming === 'fasting'
         ? (isEnglish ? 'fasting' : '空腹')
         : (isEnglish ? 'after meal' : '飯後');
@@ -414,6 +458,8 @@ ${promptContext}`;
         `profile:${learnerProfile.id}`,
         `mode:${allowCloud ? 'cloud' : 'local'}`,
         `lang:${isEnglish ? 'en' : 'zh'}`,
+        // ★ 2026-12-01（AC-2 / BF-6）：血壓／血糖不同 → 結論不同，必須是不同的鍵。
+        `vitals:${vitalsFingerprint}`,
       ]
     );
 
@@ -646,8 +692,24 @@ export async function handleAnalyzeIndicators(body: any, headers: Headers, deps:
      * 也不驗列舉欄位（`uricAcidStatus` 等非預期值下游一律落到「不特別顧」，
      * 不會炸也不會誤報紅燈）。
      */
+    /**
+     * ★ 2026-12-01（審查報告 AC-2 / BF-7）：改用 `parseFiniteNumber()`。
+     *
+     * 【原本的洞】
+     *   `!Number.isFinite(Number(indicators[f]))` 看起來很嚴謹，實際上：
+     *     Number(null) === 0、Number('') === 0、Number('   ') === 0，
+     *   三個都是有限數字 → **通過驗證**。於是「使用者把血壓欄位清空」
+     *   會變成「血壓 0/0」，規則引擎再拿 0 去比門檻，得到一個非常肯定的
+     *   （而且是錯的）結論。這是本專案最想避免的失敗模式：
+     *   不報錯、看起來很合理、但是錯的。
+     *
+     * 【為什麼不就地補一個 `=== null` 判斷】
+     *   同一個錯誤模式在 handlers.ts 出現四次（本端點三個必填、
+     *   `analyze-label` 的 vitals、健康問答的選填）。四處各修一次
+     *   必然有一處漏掉，所以抽成 `parseFiniteNumber()` 並加單元測試。
+     */
     const numericFields = ['systolicBp', 'diastolicBp', 'bloodSugar'] as const;
-    const badNumbers = numericFields.filter((f) => !Number.isFinite(Number(indicators[f])));
+    const badNumbers = numericFields.filter((f) => parseFiniteNumber(indicators[f]) === null);
     if (badNumbers.length > 0) {
       return res.status(400).json({
         error: 'INVALID_INDICATORS',
@@ -888,9 +950,12 @@ export async function handleAskHealthQuestion(body: any, headers: Headers, deps:
           fields: ['indicators'],
         });
       }
+      // ★ 2026-12-01（AC-2 / BF-7）：`null` 與 `''` 也要擋（`Number(null) === 0`）。
+      //   這裡欄位是**選填**，所以「沒有值」代表使用者沒量，可以不帶；
+      //   但「帶了卻不是數字」就是格式錯誤，不能默默當成 0 塞進提示詞。
       const numericFields = ['systolicBp', 'diastolicBp', 'bloodSugar'] as const;
       const badNumbers = numericFields.filter(
-        (f) => indicators[f] !== undefined && !Number.isFinite(Number(indicators[f]))
+        (f) => indicators[f] !== undefined && parseFiniteNumber(indicators[f]) === null
       );
       if (badNumbers.length > 0) {
         return res.status(400).json({
@@ -1084,7 +1149,9 @@ export async function handleQuizQuestion(body: any, headers: Headers, deps: Core
       labelKeys.length === 0 ||
       !ctx ||
       typeof ctx.name !== 'string' ||
-      !Number.isFinite(Number(ctx.value))
+      // ★ 2026-12-01（AC-2 / BF-7）：`Number(null) === 0`，清空的數值會變成
+      //   「你只吃了 0 毫克」，題目就完全問不下去了 —— 一律當成缺資料。
+      parseFiniteNumber(ctx.value) === null
     ) {
       return res.status(400).json({
         error: 'INVALID_REQUEST',
@@ -1152,10 +1219,11 @@ export async function handleQuizQuestion(body: any, headers: Headers, deps: Core
         labelKeys,
         context: {
           name: ctx.name,
-          value: Number(ctx.value),
+          // 上面已經驗過 `ctx.value` 是可解析的有限數字，這裡直接取正規化後的值。
+          value: parseFiniteNumber(ctx.value) as number,
           unit: typeof ctx.unit === 'string' ? ctx.unit : '',
-          dailyLimit: Number.isFinite(Number(ctx.dailyLimit)) ? Number(ctx.dailyLimit) : undefined,
-          percent: Number.isFinite(Number(ctx.percent)) ? Number(ctx.percent) : undefined,
+          dailyLimit: parseFiniteNumber(ctx.dailyLimit) ?? undefined,
+          percent: parseFiniteNumber(ctx.percent) ?? undefined,
         },
         excludeIds,
       }),

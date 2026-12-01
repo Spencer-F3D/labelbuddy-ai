@@ -22,6 +22,7 @@
  */
 
 import { analysisCacheContent, makeCacheKey } from '../server/core';
+import { vitalsCacheFingerprint } from '../server/numericInput';
 
 let pass = 0;
 let fail = 0;
@@ -44,6 +45,7 @@ function keyFor(opts: {
   profileId: string;
   mode: 'cloud' | 'local';
   lang: 'en' | 'zh';
+  vitals?: Record<string, unknown>;
 }) {
   return makeCacheKey(
     analysisCacheContent({
@@ -56,6 +58,8 @@ function keyFor(opts: {
       `profile:${opts.profileId}`,
       `mode:${opts.mode}`,
       `lang:${opts.lang}`,
+      // ★ 2026-12-01（AC-2 / BF-6）：身體量測也必須進鍵，見下方第 5 段。
+      `vitals:${vitalsCacheFingerprint(opts.vitals)}`,
     ]
   );
 }
@@ -116,6 +120,40 @@ check(
 //   不再需要 —— 已經沒有性別可以進來了。
 //   （歷史上這裡曾有一條註解提醒「若把稱謂寫進快取內容，就必須把 gender 加進鍵」，
 //     那是一個真實的風險；現在這個風險在結構上消失了。）
+
+console.log('── 5. ★ 身體量測必須進快取鍵（AC-2 / BF-6）──');
+/**
+ * 【這一整段在防什麼】
+ *   修好之前，快取鍵只有 ocrText + conditions + profile + mode + lang。
+ *   於同一個人用**不同血壓**掃同一包餅乾時：
+ *     - 第一次（血壓 118）→ 雲端算出「這包還算可以」
+ *     - 第二次（血壓 158）→ 直接命中第一次的快取，回傳同一句話
+ *   而且回應帶 `cached: true`，看起來一切正常 —— 這是**安靜的錯誤**，
+ *   不會有人回報，只會有人照著吃。
+ *
+ * 【為什麼要同時驗「不同」與「相同」】
+ *   只驗「不同血壓 → 不同鍵」，很容易用「每次呼叫都塞一個亂數」通過；
+ *   那會讓快取永遠不命中，等於把快取關掉。所以兩邊都要釘住。
+ */
+const kVitalsNormal = keyFor({ ...BASE, ocrText: OATS, vitals: { systolicBp: 118, diastolicBp: 76, bloodSugar: 5.2 } });
+const kVitalsHigh = keyFor({ ...BASE, ocrText: OATS, vitals: { systolicBp: 158, diastolicBp: 96, bloodSugar: 8.4 } });
+check('★ 血壓不同 → 不同鍵（同一包餅乾、不同身體狀況）', kVitalsNormal !== kVitalsHigh);
+check('沒有 vitals → 固定是 none', vitalsCacheFingerprint(undefined) === 'none');
+check(
+  '有 vitals 與沒 vitals 必須不同鍵',
+  keyFor({ ...BASE, ocrText: OATS, vitals: { systolicBp: 158 } }) !==
+    keyFor({ ...BASE, ocrText: OATS })
+);
+check(
+  '同樣的 vitals → 同一個鍵（"158" 與 158 等價，否則快取會失效一半）',
+  keyFor({ ...BASE, ocrText: OATS, vitals: { systolicBp: 158, bloodSugar: 8.4 } }) ===
+    keyFor({ ...BASE, ocrText: OATS, vitals: { systolicBp: '158', bloodSugar: 8.4 } })
+);
+check(
+  '血糖單位不同 → 不同鍵（提示詞文字不同）',
+  keyFor({ ...BASE, ocrText: OATS, vitals: { bloodSugar: 8.4, bloodSugarUnit: 'mg/dL' } }) !==
+    keyFor({ ...BASE, ocrText: OATS, vitals: { bloodSugar: 8.4, bloodSugarUnit: 'mmol/L' } })
+);
 
 console.log(`\n結果：${pass} 通過 / ${fail} 失敗`);
 process.exit(fail > 0 ? 1 : 0);

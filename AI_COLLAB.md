@@ -169,7 +169,7 @@ npm run ship                   # 或雙擊「一鍵同步.bat」
 
 ## 2. 目前狀態（**每次改完請更新這一節**）
 
-- 最後更新：2026-12-02 01:05（版本 V1.0.1：AC-1 提示詞注入加固）
+- 最後更新：2026-12-02 01:30（版本 V1.0.1：AC-2 數值正確性）
 - 最新 commit：見 `git log -1`
 - ★ **2026-12-01 新增**：**單元測試框架（vitest）**。在這之前專案只有「型別檢查 ＋ 33 支專用腳本」，
   沒辦法測「一個純函式餵某個輸入會回什麼」。新增 `vitest.config.ts`、`npm run test` / `test:watch`，
@@ -1318,7 +1318,7 @@ handler 簽名拿不到 URL → `worker.ts` 與 `server.ts` 都改成
 
 **另一條已知但這次不修的缺陷（用 `it.fails` 記錄，不註解掉）**：`repairDigitConfusions()` 的規則是 `.replace(/(?<=\d)[oO](?=\d)/g, '0')` —— **O 前後都必須是數字**，所以「19O」這種**結尾**的 O 不會被修正，解析成 `19` 而不是 `190`，**誤差 10 倍且無錯誤訊息**。不順手修的理由：放寬會誤傷 `19oz`／`2OZ`，安全修法是「O 後接單位字元或字串結尾才修」，需與 `readValueAfter()` 的單位偵測一起改，屬獨立改動。用 `it.fails` 的好處是：修好後測試會**變成紅燈**，逼迫修改者把它改回 `it` 並更新期望值 —— 缺陷因此有可執行的紀錄，而不是一行會被忽略的註解。
 
-**怎麼驗證**：`npx vitest run` → `Test Files 3 passed (3)`、`Tests 81 passed | 1 expected fail (82)`；`npx tsc --noEmit` exit 0；`npm run verify:all` **15 關全綠 exit 0**（`test` 已含在其中）；`npm run check:version` 10 通過 / 0 失敗（V1.0.1、versionCode 2）。
+**怎麼驗證**：`npx vitest run` → `Test Files 4 passed (4)`、`Tests 104 passed | 0 expected fail (104)`；`npx tsc --noEmit` exit 0；`npm run verify:all` **15 關全綠 exit 0**（`test` 已含在其中）；`npm run check:version` 10 通過 / 0 失敗（V1.0.1、versionCode 2）。
 
 **已 ship**：`npm run ship` 六步全過，`check:consistency` **18 項全部通過** ——
 GitHub = `c7eb86c`、線上 bundle `index--XHejavg.js`、APK `營養放大鏡_20261201.apk`，
@@ -1369,3 +1369,28 @@ return `<<<${tag}_BEGIN>>>\n${text}\n<<<${tag}_END>>>`;
   - ⚠️ 寫測試時踩到一個坑：不能用 `prompt.indexOf('<<<TAG_END_')` 找圍欄位置，因為 `fenceDataNotice()` 的說明文字**本身就會提到這個字樣**（它要告訴模型標記長什麼樣子），於是量到的區間整個錯位。必須連 nonce 一起比對（`fenceRange()`）。
 
 **怎麼驗證**：`npx vitest run` → `Test Files 3 passed (3)`、`Tests 81 passed | 1 expected fail (82)`（剩下的 expected fail 是尾端 O，屬 AC-2）；`npm run verify:all` **15 關全綠 exit 0**。
+
+### 2026-12-01（AC-2）數值正確性：空值被當成 0、量測不進快取鍵、尾端 O
+
+**問題（三個，同一個家族：錯了不會報錯）**
+
+1. **`Number(null) === 0`（BF-7）**：四個端點都用 `!Number.isFinite(Number(x))` 驗數字。`null`／`''`／`'   '` 全部轉成 **0** 而且是有限數字 → 通過驗證。前端把血壓欄位清空後送出 `null`，後端當成「血壓 0」收下，規則引擎再拿 0 去比門檻，最後用很肯定的語氣給出一個錯的結論。`Number(true) === 1` 一樣糟糕。
+2. **`vitals` 不在快取鍵裡（BF-6）**：快取鍵只有 `ocrText + conditions + profile + mode + lang`。同一個人在**不同血壓**下掃同一包餅乾，第二次直接命中第一次的快取，回傳上一次的結論，而且 `cached: true` 看起來一切正常。
+3. **尾端 O 不修正（BF-5）**：`repairDigitConfusions()` 的規則是 `/(?<=\d)[oO](?=\d)/g` —— O **前後都必須是數字**。所以 `鈉 19O 毫克` 解析成 **19** 而不是 **190**，誤差 10 倍，沒有任何錯誤訊息。
+
+**修法**
+
+- 新增 `server/numericInput.ts`：
+  - `parseFiniteNumber(raw)` —— `null`／`undefined`／`''`／純空白／布林／物件／`NaN`／`Infinity` 一律回 `null`（＝沒有值）；字串必須完全符合數字格式才轉型（`'158'` ✅、`'158mmHg'` ❌、`'1,200'` ❌、`'0x10'` ❌）。四個端點共用同一支，不再各寫一次（各寫一次 = 一定有一處漏掉）。
+  - `invalidVitalsFields(vitals)`、`vitalsCacheFingerprint(vitals)` —— 指紋用**正規化後**的數值組（`"158"` 與 `158` 必須同鍵，否則快取命中率莫名掉一半）；沒帶 vitals 固定是 `'none'`，既有快取不會失效。
+- `labelParser.ts` 的 `repairDigitConfusions()`：O 後面接「數字／非英文字母／字串結尾」才修。因此 `19oz`／`2OZ`／`10OZ`／`19L` 不動（盎司與容量寫法）。連續多個 O 要**整串**換成等量 0（`5OO` → 500；逐個換會得到 `50O`，比原本更難發現）。
+- 快取鍵新增 `vitals:<指紋>` 維度（`handlers.ts` handleAnalyzeLabel）。
+- `scripts/check-cache-key.ts` 新增第 5 段（5 條）：不同血壓 → 不同鍵、有無 vitals → 不同鍵、`"158"` ≡ `158`、血糖單位不同 → 不同鍵、沒帶時固定 `none`。
+
+**測試**
+
+- 新增 `server/__tests__/numericInput.test.ts`（20 條）：每一個「`Number()` 會變 0／1」的輸入各一條，另加 `'158mmHg'`、`'1,200'`、`'0x10'` 這類「看起來像但不是」的案例；指紋的正規化與穩定性。
+- 新增 `server/__tests__/numericValidation.test.ts`（18 條）：**handler 層** —— 四個端點的空值／布林值都回 400、合法的 `0` 仍放行（不要補洞變成另一個洞）、`vitals` 不同 → 快取鍵不同。攔 `makeCacheKey()` 記錄引數，因為快取錯誤是「安靜的」，只能看鍵值本身。
+- `labelParser.test.ts`：`it.fails` 翻成 `it`，並補「盎司寫法不受影響」與「`5OO` → 500」兩條對照測試。
+
+**怎麼驗證**：`npx vitest run` → `Test Files 5 passed (5)`、`Tests 122 passed (122)`（**0 expected fail**，兩個 `it.fails` 都結清了）；`npx tsc --noEmit` exit 0；`npx tsx scripts/check-cache-key.ts` 16 通過 / 0 失敗；`npm run verify:all` **15 關全綠 exit 0**。
