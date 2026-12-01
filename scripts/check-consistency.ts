@@ -308,6 +308,38 @@ function readGitRef(refPath: string): string {
 
 /* ═══════════════════════════════════════════════════════════════════════ */
 
+/**
+ * lockfile 版本比對（2026-12-01，AC-3）。
+ *
+ * 【為什麼要放在這支而不是只放 check-version】
+ *   `check-version` 管的是**原始碼**，`check-consistency` 管的是**三管道產物**。
+ *   但 lockfile 是「產物會被重現」的前提：`npm ci` 完全照 lockfile 裝，
+ *   lockfile 說 1.0.0 而 version.properties 說 1.0.1 時，
+ *   CI 的安裝紀錄與實際版本就對不上 —— 而這不會有任何錯誤訊息。
+ *
+ *   兩個地方都檢查是刻意的重複：`ship-all` 的第 1 步只跑 check-version，
+ *   第 6 步才跑本支；中間的建置與部署若出問題，這裡是最後一道。
+ */
+function checkLockfileVersion(name: string, expectedName: string) {
+  const lockPath = path.join(ROOT, 'package-lock.json');
+  if (!existsSync(lockPath)) {
+    check(name, false, '找不到 package-lock.json');
+    return;
+  }
+  try {
+    const lock = JSON.parse(readFileSync(lockPath, 'utf8')) as {
+      version?: string;
+      packages?: Record<string, { version?: string }>;
+    };
+    const top = lock.version ?? '';
+    const root = lock.packages?.['']?.version ?? '';
+    const ok = top === expectedName && root === expectedName;
+    check(name, ok, ok ? '' : `根 "${top || '讀不到'}" / packages[""] "${root || '讀不到'}"，應為 "${expectedName}"`);
+  } catch (e) {
+    check(name, false, `package-lock.json 解析失敗：${String((e as Error)?.message ?? e).split('\n')[0]}`);
+  }
+}
+
 console.log('='.repeat(66));
 console.log('  一致性驗證：GitHub ／ 線上 ／ 桌面 APK');
 console.log('='.repeat(66));
@@ -320,6 +352,7 @@ console.log(`\n  目前原始碼指紋：${expected.id}`);
 const appVersion = readAppVersion(ROOT);
 const expectedVersion = `V${appVersion.name}`;
 console.log(`  目前版本號：${expectedVersion}（versionCode ${appVersion.code}）`);
+checkLockfileVersion('package-lock.json 根版本與 version.properties 一致', appVersion.name);
 
 /* ── 1. GitHub ───────────────────────────────────────────────────────── */
 section('1. GitHub（原始碼）');

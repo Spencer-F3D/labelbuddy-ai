@@ -201,7 +201,11 @@ npm run start   # node dist/server.cjs（提供 dist 靜態檔 + /api/*）
 | `worker:secrets` | `wrangler secret put OPENROUTER_API_KEY` |
 
 **驗證（見 §15）**
-`test`、`verify:conditions`、`check:i18n`、`check:cache`、`check:diet`、`check:mode`、`check:lookup`、`check:quiz`、`check:learn`、`check:privacy`、`check:bank`、`check:parity`、`check:version`、`check:joins`、`check:consistency`、`verify:all`（= lint + test + 前述 13 項；`check:joins` 需 dev server，不進 `verify:all`）
+`test`、`verify:conditions`、`check:i18n`、`check:joins`、`check:cache`、`check:diet`、`check:mode`、`check:lookup`、`check:quiz`、`check:learn`、`check:privacy`、`check:bank`、`check:parity`、`check:version`、`check:consistency`、`verify:all`
+
+- **`verify:all` = `lint` + `test`(vitest) + 上述 13 個檢查**，共 **15 關**，全部在本機即可跑完，**不需要 dev server**。
+- `check:consistency` 不在 `verify:all` 內：它比對的是「已建置的產物 vs 線上 vs APK」，要在 `npm run ship` 之後才有意義（見 §11）。
+- 唯一需要 dev server 的是下表「瀏覽器型驗證」那幾支。
 
 **瀏覽器型驗證（要 dev server 在跑，不進 verify:all）**
 | 指令 | 內容 |
@@ -222,7 +226,7 @@ npm run start   # node dist/server.cjs（提供 dist 靜態檔 + /api/*）
 
 ### 7.1 單元測試（vitest）
 
-**2026-12-01 起**有單元測試框架。在這之前專案只有「型別檢查 + 33 支專用腳本」，
+**2026-12-01 起**有單元測試框架。在這之前專案只有「型別檢查 + 32 支專用腳本」，
 沒有辦法測「一個純函式餵某個輸入會回什麼」—— 那些腳本是比對整份產物，
 要驗一個邊界條件就得改整條管線。
 
@@ -404,7 +408,7 @@ localStorage 一覽（清除資料功能會按前綴全部清掉）：
 **發布流程**：`node scripts/ship-all.mjs`（= `npm run ship`）6 步：
 
 0. 檢查 `git status --porcelain` **必須全空**，否則直接失敗（「工作區有未提交的變更 —— 先 commit 再執行本腳本」）
-1. `tsc` + `vitest run` + 10 支 `check:*`（不含 `check:joins` 與瀏覽器型驗證；發布前建議先手動跑 `npm run verify:all`）
+1. `tsc` + `vitest run` + 11 支 `check:*`（不含 `check:joins`、`check:consistency` 與瀏覽器型驗證；發布前建議先手動跑 `npm run verify:all`）
    ★ **單元測試放在這裡而不是只放 `verify:all`，是因為 `verify:all` 是「建議」、本腳本才是「閘門」** —— 只放前者等於測試失敗仍能上線。
 2. `vite build`，讀 `dist/index.html` 的 bundle 名與 build-id
 3. `git push`（以 `origin/main` 是否前進判定，不看 push 結束碼）
@@ -509,9 +513,9 @@ npm run apk    # node scripts/build-apk.mjs
 
 ## 15. 驗證體系
 
-驗證＝ 型別檢查 + **單元測試** + 33 支專用腳本（golden fixture 比對 + CDP 瀏覽器巡檢）。
+驗證＝ 型別檢查 + **單元測試** + 32 支專用腳本（golden fixture 比對 + CDP 瀏覽器巡檢）。
 
-- **`npm run verify:all`**（15 關，2026-12-01 全綠）：`lint` → `test`（vitest，122 passed + 0 expected fail，見 §7.1）→ `verify:conditions`（病症關鍵字 ↔ 後端比對同步）→ `check:i18n`（中文漏進英文/缺鍵）→ `check:joins`（英文拼接空格）→ `check:cache`（快取鍵含身分/mode）→ `check:diet`（紀錄語言）→ `check:mode`（三模式常數一致）→ `check:lookup`（lookup 鍵）→ `check:quiz`（題庫鍵）→ `check:learn`（學堂內容映射）→ `check:privacy`（prompt 不外洩病史原文）→ `check:bank`（線上/本機題庫同步）→ `check:parity`（**後端 API ＝ 前端純函式 ＝ 重構前 golden**，32 組 fixture、18 欄位齊全、ocr_failed 不捏造、離線模組零 node 依賴）→ `check:version`（版本號單一來源：`version.properties` ↔ `package.json` ↔ gradle 不是寫死的）。
+- **`npm run verify:all`**（15 關，2026-12-01 全綠）：`lint` → `test`（vitest，122 passed + 0 expected fail，見 §7.1）→ `verify:conditions`（病症關鍵字 ↔ 後端比對同步）→ `check:i18n`（中文漏進英文/缺鍵）→ `check:joins`（英文拼接空格）→ `check:cache`（快取鍵含身分/mode/vitals）→ `check:diet`（紀錄語言）→ `check:mode`（三模式常數一致）→ `check:lookup`（lookup 鍵）→ `check:quiz`（題庫鍵）→ `check:learn`（學堂內容映射）→ `check:privacy`（prompt 不外洩病史原文）→ `check:bank`（線上/本機題庫同步）→ `check:parity`（**後端 API ＝ 前端純函式 ＝ 重構前 golden**，32 組 fixture、18 欄位齊全、ocr_failed 不捏造、離線模組零 node 依賴）→ `check:version`（版本號單一來源：`version.properties` ↔ `package.json` ↔ `package-lock.json` ↔ gradle 不是寫死的 ↔ release tag，2026-12-01 起多了後兩項）。
 - **瀏覽器型**（dev server 在 3000 時手動跑）：`check:layout`（360×640 長者字級版面稽核）、`measure:onboarding`（引導頁 8 頁捲動提示斷言）、`check:ui`、`check:conditions-ui`、`check:tts`。
 - **`check:consistency`**：三管道指紋比對（見 §11）。
 - 基線參考：360×640 `check:layout` 目前僅剩 4 筆「孤行」警告，來源是**雲端 AI 生成的文案**（`label_reading_tip`/`alternative_advice` 在 19px/286px 框的固有現象），非硬編碼缺陷，屬已知非阻塞項。
@@ -520,9 +524,9 @@ npm run apk    # node scripts/build-apk.mjs
 
 ## 16. 已知限制與未完成事項
 
-誠實清單（2026-11-30 更新）：
+誠實清單（2026-12-01 更新）：
 
-- **無單元測試**（見 §15 的替代驗證體系）。
+- **有單元測試了**（2026-12-01 起，vitest，見 §7.1）：5 個檔、122 條。在那之前確實完全沒有 —— 這條清單原本寫的「無單元測試」在導入當天就過期了，屬於文件漂移，已於 AC-3 修正。
 - **快取是記憶體版**：重啟即清；沒有 KV 持久化分析快取。
 - **端點速率限制（2026-11-28 已加）**：per-IP 滑動視窗限流（見 §安全節）。剩餘缺口只是「限流狀態在記憶體，Worker isolate 重啟會重置」——粗閘夠用，守額度靠每日上限。`RATE_LIMIT_MAX=0` **只在 `NODE_ENV=test` 有效**，正式環境設定 0 會被忽略並警告（不讓一個打錯的環境變數靜默關掉整道限流）。
 - **語音輸入（2026-11-28 已實作，限定條件）**：健康問答有「用說的」按鈕（`src/utils/speechInput.ts`，Web Speech Recognition，單句模式、不自動送出）。只在 Chrome／Edge 等支援的瀏覽器顯示 —— Firefox、桌機 Safari、**Android WebView（APK）不支援**；「只在本機」模式隱藏（Chrome 語音辨識會把音訊送 Google 伺服器，與零網路承諾衝突）。TTS（朗讀）不受影響，全平台可用。
