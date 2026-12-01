@@ -71,7 +71,21 @@ const NODE = process.execPath;
 const args = process.argv.slice(2);
 const SKIP_CHECKS = args.includes('--skip-checks');
 const NO_APK = args.includes('--no-apk');
+/**
+ * ★ AC-4（2026-12-01）：ship 的一致性判定一律帶 `--strict-commit`。
+ *
+ * 【為什麼原本的語意不夠】（BS-2）
+ *   `check-consistency.ts` 預設把「建置時的 commit ≠ 目前 HEAD」
+ *   降級成 ⚠️ 警告（理由：內容指紋相同，只是有人在之後提交了）。
+ *   那個預設對**開發者手動檢查**是對的 —— 不該因為一個純文件 commit 就紅燈。
+ *   但對**發布**是錯的：ship 的意義就是「此刻的三個管道都等於此刻的 HEAD」。
+ *   發布完卻留著「commit 不同」的警告，等於留一個「大概沒問題」的尾巴。
+ *   → 發布閘門用嚴格語意；`npm run check:consistency` 維持寬鬆。
+ */
+const STRICT_COMMIT = !args.includes('--no-strict-commit');
 
+/** `--skip-checks` 是否被使用（會反映在最終結論裡） */
+let SKIPPED_CHECKS = false;
 let failures = 0;
 const step = (n, title) => console.log(`\n${'─'.repeat(64)}\n[${n}] ${title}\n${'─'.repeat(64)}`);
 const ok = (m) => console.log(`  ✅ ${m}`);
@@ -173,7 +187,7 @@ const remoteBefore = (git(['rev-parse', 'origin/main']).stdout ?? '').trim();
 
 /* ── 步驟 1：驗證 ─────────────────────────────────────────── */
 if (!SKIP_CHECKS) {
-  step(1, '靜態檢查與測試');
+  step(1, '靜態檢查與測試（= npm run verify:all）');
   run(NODE, [path.join(ROOT, 'node_modules/typescript/bin/tsc'), '--noEmit']) === 0
     ? ok('tsc')
     : bad('tsc 失敗（輸出在上面）');
@@ -193,40 +207,55 @@ if (!SKIP_CHECKS) {
     ? ok('vitest')
     : bad('單元測試失敗（輸出在上面）');
 
-  const checks = [
-    'check-i18n-leaks',
-    'check-cache-key',
-    'check-diet-record-lang',
-    'check-lookup-keys',
-    'check-analysis-mode',
-    // 食育題庫完整性（2026-10-07）：labelKeys 值域、中英兩版齊全、
-    // LABEL_KEYS 與各身分 numericLimits 一致 —— 三種都是「不報錯但功能少一半」
-    'check-quiz-bank',
-    // 「學一個小知識」的知識卡映射（2026-10-07）：
-    // 映射到不存在的卡片 → 卡片靜默不出現，是 P1 規格踩過的 bug 類型
-    'check-learn-mapping',
-    // 提示詞隱私（2026-10-07）：送給 AI 的是中性成分，不是病名
-    'check-prompt-privacy',
-    // 線上題庫同步層（2026-10-07 第二階段）
-    'check-quiz-sync',
-    // 離線分析三方差異（2026-10-07）
-    'check-offline-parity',
-    // 版本號一致性（2026-11-30）：package.json ↔ version.properties ↔ gradle。
-    // 放在這裡是因為「版本號不一致」是最容易被忽略、卻直接影響
-    // 「使用者手上是哪一版」的問題 —— 而它在建置與部署過程不會有任何錯誤訊息。
-    'check-version',
-  ];
-  for (const c of checks) {
-    run(NODE, [path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'), `scripts/${c}.ts`]) === 0
-      ? ok(c)
-      : bad(`${c} 失敗（輸出在上面）`);
+  /**
+   * ★★ AC-4（2026-12-01）：第 1 步改為**直接跑 `npm run verify:all`**。
+   *
+   * 【原本的問題】（BS-1）
+   *   這裡自己維護一份 11 支腳本的清單，而 `verify:all` 有 15 關。
+   *   少掉的是 `verify:conditions` 與 `check:joins` —— 兩個都在測
+   *   「靜默失效」型的 bug（慢性病關鍵字失效、中文拼接缺字），
+   *   正是最需要閘門守住的類型。而且兩份清單會各自漂移：
+   *   以後在 `verify:all` 加一關，這裡不會自動跟上。
+   *
+   * 【為什麼連 tsc 與 vitest 也拿掉】
+   *   `verify:all` = `lint`（=tsc --noEmit）+ `test`（=vitest run）+ 13 支檢查。
+   *   繼續在這裡另外跑 tsc／vitest 只是讓同一件事跑兩次
+   *   （vitest 一次就要幾秒，tsc 更久），而且會出現
+   *   「這裡過了、verify:all 沒過」的不一致 —— 兩份實作就是兩個真相。
+   *
+   * 【怎麼呼叫 npm】
+   *   不經過 `.bin/npm` 或 `npm.cmd`（Windows 上多一層 cmd.exe shim，
+   *   結束碼容易被吃掉，與上面 vitest 的註解同一個理由）。
+   *   直接 `node <npm-cli.js> run verify:all`，npm-cli.js 由
+   *   `process.execPath` 反推（node 安裝目錄下的 node_modules/npm/bin）。
+   */
+  const npmCli = path.join(
+    path.dirname(NODE),
+    'node_modules',
+    'npm',
+    'bin',
+    'npm-cli.js'
+  );
+  if (!existsSync(npmCli)) {
+    bad(`找不到 npm-cli.js（預期在 ${npmCli}）—— 無法執行 verify:all`);
+  } else {
+    run(NODE, [npmCli, 'run', 'verify:all']) === 0
+      ? ok('verify:all（15 關）')
+      : bad('verify:all 失敗（輸出在上面）');
   }
+
   if (failures > 0) {
     console.log('\n❌ 檢查未通過，中止。修正後再執行。');
     process.exit(1);
   }
 } else {
-  warn('已跳過檢查（--skip-checks）');
+  /**
+   * ★ AC-4：`--skip-checks` 保留下來（逃生門有用），
+   *   但**必須在結果裡留下明確標記** —— 否則「跳過檢查的部署」
+   *   與「通過檢查的部署」在輸出上長得一樣，日後無法分辨哪一次沒驗證。
+   */
+  warn('已跳過檢查（--skip-checks）—— ⚠️ 這不是正式發布：未跑 verify:all');
+  SKIPPED_CHECKS = true;
 }
 
 /* ── 步驟 2：建置 ─────────────────────────────────────────── */
@@ -342,10 +371,10 @@ if (!NO_APK) {
 step(6, '★ 驗證三者一致（check:consistency）');
 {
 const consistencyStarted = Date.now();
-const consistencyCode = run(NODE, [
-  path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'),
-  'scripts/check-consistency.ts',
-]);
+const consistencyArgs = [path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'), 'scripts/check-consistency.ts'];
+// AC-4／BS-2：發布閘門用嚴格語意（建置 commit ≠ HEAD 也算失敗）
+if (STRICT_COMMIT) consistencyArgs.push('--strict-commit');
+const consistencyCode = run(NODE, consistencyArgs);
 consistencyCode === 0
   ? ok(`三者一致（${((Date.now() - consistencyStarted) / 1000).toFixed(1)}s）`)
   : bad('三者不一致 —— 上面是 check-consistency 的逐項輸出');
@@ -354,7 +383,11 @@ consistencyCode === 0
 /* ── 結果 ─────────────────────────────────────────────────── */
 console.log('\n' + '='.repeat(64));
 if (failures === 0) {
-  console.log('  ✅ 三個管道一致');
+  console.log(
+    SKIPPED_CHECKS
+      ? '  ⚠️  三個管道一致（但 --skip-checks：未跑 verify:all，非正式發布）'
+      : '  ✅ 三個管道一致' + (STRICT_COMMIT ? '（嚴格模式：commit 與內容指紋皆一致）' : '')
+  );
 } else {
   console.log(`  ❌ 有 ${failures} 項不一致 —— 上面每一項都有說明`);
 }

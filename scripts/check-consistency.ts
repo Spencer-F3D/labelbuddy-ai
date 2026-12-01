@@ -71,6 +71,25 @@ const DESKTOP = path.join(homedir(), 'Desktop');
  * 嚴格語意會讓檢查永遠是紅的。
  */
 const STRICT_COMMIT = process.argv.includes('--strict-commit');
+/**
+ * `--ci`：只在原始碼可觀測的範圍內判定（AC-4）。
+ *
+ * 【為什麼需要這個模式】
+ *   GitHub Actions 的 runner 上沒有 `dist/`（建置產物不進版控）也沒有
+ *   `桌面/營養放大鏡_*.apk`（APK 是在開發機上手動建的）。
+ *   直接跑本腳本會得到 8 項「產物不存在」的失敗 —— 那不是「不一致」，
+ *   是「這個環境看不到那些東西」。
+ *
+ *   ★ 兩者的差別很重要：一個在 CI 永遠紅的檢查，最後一定會被人加
+ *     `|| true` 或直接刪掉。那就等於沒有檢查（和本腳本原本那個
+ *     `const status = ''` 是同一種病）。
+ *
+ *   所以 `--ci` 只保留**在 runner 上真的能判斷**的項目：
+ *     · 工作區乾淨、main 已推送（checkout 後必然成立，但仍要驗）
+ *     · 線上 Worker 的建置指紋／版本 vs 目前 HEAD ← **真正有價值的部分**
+ *   其餘（本機 dist、APK）明確標成「⏭️ 此環境不適用」，且**不算通過**。
+ */
+const CI_MODE = process.argv.includes('--ci');
 
 /** APK 的命名模式（與 `build-apk.mjs` 的清理邏輯一致） */
 const APK_PATTERNS = [/^營養放大鏡_.*\.apk$/i, /^LabelBuddyAI_.*\.apk$/i];
@@ -78,6 +97,8 @@ const APK_PATTERNS = [/^營養放大鏡_.*\.apk$/i, /^LabelBuddyAI_.*\.apk$/i];
 let pass = 0;
 let fail = 0;
 let warn = 0;
+/** `--ci` 下「此環境不適用」的項目數（不算通過，也不算失敗） */
+let skipped = 0;
 function check(name: string, cond: boolean, extra = '') {
   if (cond) {
     pass++;
@@ -113,6 +134,14 @@ function warnOnly(name: string, extra = '') {
   }
   warn++;
   console.log(`  ⚠️  ${name}${extra ? ` — ${extra}` : ''}`);
+}
+/**
+ * `--ci` 下標記「此環境不適用」。
+ * ⚠️ 刻意**不**計入 pass —— 看不到不等於通過。
+ */
+function skipSection(name: string, why: string) {
+  skipped++;
+  console.log(`  ⏭️  ${name} — ${why}`);
 }
 function section(title: string) {
   console.log(`\n── ${title} ──`);
@@ -287,6 +316,40 @@ function findNewestApk(): string | null {
  *      HEAD 是 `ref: refs/heads/main` 這種符號引用，要再追一層；
  *      分支可能被 pack 進 `packed-refs`，所以要有後備。
  */
+/**
+ * ★★ 讀取工作區狀態（有沒有未提交的變更）。
+ *
+ * 【為什麼一定要真的去問 git】（AC-4，2026-12-01）
+ *   原本這裡是 `const status = '';` —— 一個**寫死的空字串**，
+ *   於是「工作區乾淨」永遠成立、永遠印 ✅。
+ *   那不是「檢查通過」，是**沒有檢查**。
+ *   而這個假綠燈的代價很高：`ship-all.mjs` 步驟 0 才是真的在擋，
+ *   所以「先跑 check:consistency 看起來沒問題，再跑 ship 才被擋」——
+ *   驗證工具給了一個與事實相反的結論。
+ *
+ * 【為什麼用 execFileSync 而不是讀檔】
+ *   ref 可以讀檔（readGitRef），但 status 是 git 算出來的（比對 index／工作區／
+ *   ignore 規則），沒有等價的檔案可讀。所以只能呼叫 git。
+ *   2026-12-01 實測 `stdio:['ignore','pipe','pipe']` 在這個環境可用；
+ *   若哪天又被擋，catch 會讓它變成「無法判斷」而不是「乾淨」。
+ *
+ * 【失敗時為什麼是警告不是失敗】
+ *   非 git 目錄（例如從 tarball 解開）無法判斷，那不是「不一致」。
+ *   但**只回傳 null 讓呼叫端自己決定**，不在這裡吞掉。
+ */
+function readWorktreeStatus(): string | null {
+  try {
+    const out = execFileSync('git', ['status', '--porcelain'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return out.trim();
+  } catch {
+    return null;
+  }
+}
+
 function readGitRef(refPath: string): string {
   const loose = path.join(ROOT, '.git', refPath);
   if (existsSync(loose)) {
@@ -360,13 +423,21 @@ section('1. GitHub（原始碼）');
 let worktreeClean = false;
 let pushed = false;
 try {
-  const status = '';
-  worktreeClean = status.length === 0;
-  check(
-    '工作區乾淨（沒有未提交的變更）',
-    worktreeClean,
-    worktreeClean ? '' : '有未提交的變更 → 先 commit 再同步'
-  );
+  const status = readWorktreeStatus();
+  if (status === null) {
+    // 讀不到 ≠ 乾淨。這裡刻意留下「無法判斷」的痕跡，且不讓 worktreeClean 變 true
+    // （下面的「本機 main 已推上 GitHub」仍會單獨判斷）。
+    console.log('  ⚠️  無法讀取工作區狀態（不是 git repo 或 git 不可用）—— 此項無法判斷');
+  } else {
+    worktreeClean = status.length === 0;
+    check(
+      '工作區乾淨（沒有未提交的變更）',
+      worktreeClean,
+      worktreeClean
+        ? ''
+        : `有 ${status.split('\n').length} 個未提交的變更 → 先 commit 再同步（${status.split('\n').slice(0, 3).join(' / ')}${status.split('\n').length > 3 ? ' …' : ''}）`
+    );
+  }
 
   const head = readGitRef('HEAD');
   const remote = readGitRef('refs/remotes/origin/main');
@@ -381,12 +452,21 @@ try {
 }
 
 /* ── 2. 本機 dist ────────────────────────────────────────────────────── */
-section('2. 本機 dist（建置產物）');
-
+// ⚠️ 這三個要宣告在 `if (CI_MODE)` 之外 —— 第 3 節（線上）在 `--ci` 下
+//    也需要 distBundlePath / distBundleHash（只是值為空，走另一條分支）。
+//    宣告在 else 區塊內會變成 block scope，TS 在 CI 分支看不到（實測 tsc 報 TS2304）。
 const distIndex = path.join(ROOT, 'dist', 'index.html');
 let distHtml = '';
 let distBundlePath: string | null = null;
 let distBundleHash = '';
+
+if (CI_MODE) {
+  skipSection(
+    '2. 本機 dist（建置產物）',
+    'CI runner 上沒有 dist/（建置產物不進版控）；本項請在本機跑 npm run ship 驗證'
+  );
+} else {
+section('2. 本機 dist（建置產物）');
 
 if (!existsSync(distIndex)) {
   check('dist/index.html 存在', false, '先跑 vite build（或 npm run ship）');
@@ -410,6 +490,8 @@ if (!existsSync(distIndex)) {
   }
 }
 
+}
+
 /* ── 3. 線上 ─────────────────────────────────────────────────────────── */
 section(`3. 線上 ${APP_URL}`);
 
@@ -421,14 +503,30 @@ try {
   compareAppVersion('線上', readAppVersionMeta(html), expectedVersion);
 
   liveBundlePath = readBundlePath(html);
-  check(
-    '線上引用的 bundle 與本機 dist 相同',
-    !!liveBundlePath && liveBundlePath === distBundlePath,
-    `線上 ${liveBundlePath ?? '(無)'} vs 本機 ${distBundlePath ?? '(無)'}`
-  );
+  if (CI_MODE) {
+    // 這裡沒有 dist/ 可以比對檔名，但「線上抓得到 bundle」本身仍可驗證
+    check('線上讀得到引用的 JS bundle', !!liveBundlePath, `線上 ${liveBundlePath ?? '(無)'}`);
+  } else {
+    check(
+      '線上引用的 bundle 與本機 dist 相同',
+      !!liveBundlePath && liveBundlePath === distBundlePath,
+      `線上 ${liveBundlePath ?? '(無)'} vs 本機 ${distBundlePath ?? '(無)'}`
+    );
+  }
 
   // 內容比對：檔名一樣不代表內容一樣
-  if (liveBundlePath && distBundleHash) {
+  if (CI_MODE) {
+    // 沒有 dist 的 sha256 可比 —— 但可以確認線上 bundle 抓得到、非空
+    if (liveBundlePath) {
+      const jsRes = await fetch(`${APP_URL}/${liveBundlePath}`);
+      const buf = Buffer.from(await jsRes.arrayBuffer());
+      check(
+        '線上 bundle 抓得到且非空',
+        jsRes.ok && buf.length > 1000,
+        `HTTP ${jsRes.status}，${buf.length} bytes`
+      );
+    }
+  } else if (liveBundlePath && distBundleHash) {
     const jsRes = await fetch(`${APP_URL}/${liveBundlePath}`);
     const liveHash = sha256(Buffer.from(await jsRes.arrayBuffer()));
     check(
@@ -442,6 +540,9 @@ try {
 }
 
 /* ── 4. 桌面 APK ─────────────────────────────────────────────────────── */
+if (CI_MODE) {
+  skipSection('4. 桌面 APK', 'CI runner 上沒有 APK；本項請在本機跑 npm run ship 驗證');
+} else {
 section('4. 桌面 APK');
 
 const apkPath = findNewestApk();
@@ -482,10 +583,16 @@ if (!apkPath) {
   }
 }
 
+}
+
 /* ── 結論 ────────────────────────────────────────────────────────────── */
 console.log('\n' + '='.repeat(66));
 if (fail === 0) {
-  console.log(`  ✅ 三個產物一致：${pass} 項全部通過${warn ? `（另有 ${warn} 項警告）` : ''}`);
+  console.log(
+    `  ${CI_MODE ? '✅ 可觀測項目一致' : '✅ 三個產物一致'}：${pass} 項全部通過` +
+      (warn ? `（另有 ${warn} 項警告）` : '') +
+      (skipped ? `（${skipped} 項此環境不適用）` : '')
+  );
   console.log('');
   console.log(`  ${'建置指紋'}：${expected.id}`);
   if (warn > 0) {
@@ -498,14 +605,23 @@ if (fail === 0) {
   }
   console.log('='.repeat(66));
 } else {
-  console.log(`  ❌ 不一致：${fail} 項失敗（通過 ${pass} 項${warn ? `，警告 ${warn} 項` : ''}）`);
+  console.log(
+    `  ❌ 不一致：${fail} 項失敗（通過 ${pass} 項${warn ? `，警告 ${warn} 項` : ''}${skipped ? `，${skipped} 項不適用` : ''}）`
+  );
   console.log('');
-  console.log('  修正方式（缺哪一個就跑哪一個）：');
-  console.log('    · GitHub 落後   → git push origin main');
-  console.log('    · dist 落後     → vite build');
-  console.log('    · 線上落後      → vite build && wrangler deploy');
-  console.log('    · APK 落後      → npm run apk');
-  console.log('    · 全部一次做完  → npm run ship');
+  if (CI_MODE) {
+    console.log('  修正方式（CI 可見範圍）：');
+    console.log('    · GitHub 落後   → 先在本機 commit 再 git push origin main');
+    console.log('    · 線上落後      → 在本機 vite build && wrangler deploy（或 npm run ship）');
+    console.log('    · 本機 dist／APK → CI 看不到，請在本機 npm run ship 驗證');
+  } else {
+    console.log('  修正方式（缺哪一個就跑哪一個）：');
+    console.log('    · GitHub 落後   → git push origin main');
+    console.log('    · dist 落後     → vite build');
+    console.log('    · 線上落後      → vite build && wrangler deploy');
+    console.log('    · APK 落後      → npm run apk');
+    console.log('    · 全部一次做完  → npm run ship');
+  }
   console.log('='.repeat(66));
 }
 process.exit(fail === 0 ? 0 : 1);

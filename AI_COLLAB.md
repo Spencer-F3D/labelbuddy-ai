@@ -169,7 +169,7 @@ npm run ship                   # 或雙擊「一鍵同步.bat」
 
 ## 2. 目前狀態（**每次改完請更新這一節**）
 
-- 最後更新：2026-12-02 01:36（版本 V1.0.1：AC-3 版本與交付一致性，三管道已 re-ship）
+- 最後更新：2026-12-02 01:58（版本 V1.0.1：AC-4 CI 與發布閘門；workflow 檔待授權）
 - 最新 commit：見 `git log -1`
 - ★ **2026-12-01 新增**：**單元測試框架（vitest）**。在這之前專案只有「型別檢查 ＋ 33 支專用腳本」，
   沒辦法測「一個純函式餵某個輸入會回什麼」。新增 `vitest.config.ts`、`npm run test` / `test:watch`，
@@ -1423,3 +1423,37 @@ return `<<<${tag}_BEGIN>>>\n${text}\n<<<${tag}_END>>>`;
 **怎麼驗證**：`npm run check:version` → **14 通過 / 0 失敗**；`npm run check:consistency` → **19 項全部通過**（0 警告）；`npx tsc --noEmit` exit 0；`npm ci --dry-run` exit 0；`git ls-remote --tags origin` 可見 `v1.0.0` / `v1.0.1`。
 
 **已 ship**：`npm run ship` 六步全過，指紋 `462f416+48b8f1e6279a` 三管道一致（線上新 bundle `index-H-CYlLps.js`、APK `營養放大鏡_20261202.apk` 15 MB）。
+
+### 2026-12-01（AC-4）CI 與發布閘門：工作區檢查是假的、ship 少兩關、沒有遠端檢查
+
+**問題（六項，四項是「閘門看起來有、其實沒有」）**
+
+1. **BS-3 工作區檢查是假的**：`check-consistency.ts` 裡是一行 `const status = '';` —— 寫死的空字串，於是「工作區乾淨」永遠 ✅。這不是「檢查通過」，是**沒有檢查**。代價很具體：`ship-all.mjs` 步驟 0 才是真的在擋，所以「先跑 check:consistency 看起來沒問題、再跑 ship 才被擋」，驗證工具給了與事實相反的結論。
+2. **BS-1 ship 少兩關**：第 1 步自己維護 11 支腳本清單，`verify:all` 有 15 關。少的是 `verify:conditions`（慢性病關鍵字失效 → 使用者勾了卻沒有警示，不當機不報錯）與 `check:joins`（英文拼接缺空格）。而兩份清單會各自漂移。
+3. **BS-2 發布用寬鬆語意**：`check-consistency` 預設把「建置 commit ≠ HEAD」降級成警告。那對開發中途是對的，對**發布**是錯的 —— ship 的意義就是「此刻三管道都等於此刻的 HEAD」。
+4. **BS-4 完全沒有 CI**：整個專案沒有任何遠端自動檢查。`verify:all` 只存在於「人記得跑」的那一刻；忘了跑就 push，型別錯誤、測試失敗、版本不一致全都不會有人發現。
+5. **BS-5 六支瀏覽器檢查沒有聚合入口**：檢查本身是好的，但要翻文件拼六條命令，實際上很少跑。而它們測的正是「只有渲染後才看得到」的問題。
+6. **`worker.ts:169` 不實註解**：寫「真正守額度的是 core.ts 的 DAILY_QUOTA」。但 `DAILY_QUOTA` 自己的註解就寫明「僅用於輪替權重（非硬性擋阻）」——它只是排序分母，不擋任何請求；`usedToday` 同樣是 module 層狀態，isolate 一重建就歸零。
+
+**修法**
+
+- `check-consistency.ts`：新增 `readWorktreeStatus()` 真的跑 `git status --porcelain`；讀不到時印「無法判斷」而**不是**當成乾淨。
+- `ship-all.mjs`：第 1 步改為直接 `node <npm-cli.js> run verify:all`（連 tsc／vitest 一起收掉，因為 `verify:all` 已含 lint + test —— 跑兩次只是讓同一件事有兩個真相）。`--skip-checks` 保留但輸出明確標成「不是正式發布」。第 6 步預設帶 `--strict-commit`（可用 `--no-strict-commit` 關掉）。
+- 新增 `.github/workflows/ci.yml`：PR 跑**三個並行 job**（型別／單元測試／13 支靜態檢查，後者逐支回報不中斷）＋ `verify:all` 當最終權威；push 到 main 再加 `check:consistency --ci --strict-commit`。
+  - ⚠️ **這份 workflow 檔還沒推上 GitHub。** `git push` 被擋：`refusing to allow an OAuth App to create or update workflow .github/workflows/ci.yml without 'workflow' scope`。本機 gh token 只有 `gist / read:org / repo`。內容已通過 YAML 解析驗證（jobs 鏈正確），暫存 repo 外 `.ac4-pending/ci.yml`；補授權後 `cp` 回原位再推。**在補上之前，第 4 項「沒有 CI」實質上仍未解決** —— 已完成的只有 `--ci` / `--strict-commit` 這套判定機制。
+- 新增 `scripts/verify-e2e.mjs`（`npm run verify:e2e`）：收編六支瀏覽器檢查，自己起 dev server（3311，避開日常 3000）、跑完自己關、找不到瀏覽器就**直接失敗**。
+- `worker.ts` 更正註解並寫明「目前沒有任何一層在硬性守每日額度」（詳見 AC-5）。
+
+**⚠️ 兩個關鍵判斷**
+
+- **CI 不能直接跑 `check:consistency`**。runner 上沒有 `dist/`（不進版控）也沒有 APK，直接跑會得到 8 項「產物不存在」的失敗 —— 那不是不一致，是這個環境看不到。**一個在 CI 永遠紅的檢查，最後一定會被加 `|| true` 或刪掉**，那就等於沒有檢查（和原本那行 `const status = ''` 是同一種病）。所以加了 `--ci`：只判定 runner 上真的看得到的（原始碼狀態 ＋ 線上 Worker），其餘標 ⏭️ 不適用且**不算通過**。
+- **`--ci` 的跳過項不計入 pass**。「看不到」與「通過」在報告裡必須分開，否則又是另一種假綠燈。
+
+**反向驗證（不做這步就只是換一個假綠燈）**
+
+- 故意留一個未提交檔 → `check-consistency` 顯示 `❌ 工作區乾淨 — 有 2 個未提交的變更（M scripts/check-consistency.ts / ?? .git-scratch-dirty.txt）`，**exit 1**。
+- `--ci` 在本機跑：7 項通過、2 項 ⏭️ 不適用，唯一的 ❌ 是我自己的未提交變更（正確）。
+
+**怎麼驗證**：`npm run verify:all` 15 關全綠；`npx tsx scripts/check-consistency.ts --ci` 在乾淨工作區應全綠；`npm run verify:e2e --only=cjk` 實測 1／1 通過（17 個畫面、0 處中文殘留）。
+
+**還沒做**：GitHub 上的 Actions 要等這個 commit 推上去才會第一次執行 —— 實際綠燈要等推送後確認。
