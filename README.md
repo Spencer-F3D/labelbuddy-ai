@@ -390,7 +390,8 @@ localStorage 一覽（清除資料功能會按前綴全部清掉）：
 **發布流程**：`node scripts/ship-all.mjs`（= `npm run ship`）6 步：
 
 0. 檢查 `git status --porcelain` **必須全空**，否則直接失敗（「工作區有未提交的變更 —— 先 commit 再執行本腳本」）
-1. `tsc` + 10 支 `check:*`（不含 `check:joins` 與瀏覽器型驗證；發布前建議先手動跑 `npm run verify:all`）
+1. `tsc` + `vitest run` + 10 支 `check:*`（不含 `check:joins` 與瀏覽器型驗證；發布前建議先手動跑 `npm run verify:all`）
+   ★ **單元測試放在這裡而不是只放 `verify:all`，是因為 `verify:all` 是「建議」、本腳本才是「閘門」** —— 只放前者等於測試失敗仍能上線。
 2. `vite build`，讀 `dist/index.html` 的 bundle 名與 build-id
 3. `git push`（以 `origin/main` 是否前進判定，不看 push 結束碼）
 4. `wrangler deploy` → https://app.labelbuddy-ai.workers.dev

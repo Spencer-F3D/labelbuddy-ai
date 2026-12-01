@@ -178,6 +178,21 @@ if (!SKIP_CHECKS) {
     ? ok('tsc')
     : bad('tsc 失敗（輸出在上面）');
 
+  /**
+   * 單元測試（2026-12-01 加入）。
+   *
+   * ⚠️ 為什麼一定要在這裡跑，而不是只放進 `verify:all`：
+   *   `verify:all` 是**建議**（人要記得跑），本腳本才是**閘門**（沒過就不部署）。
+   *   只放進 verify:all 等於「測試失敗仍然可以上線」—— 那測試就只是裝飾。
+   *
+   * 用 `node_modules/vitest/vitest.mjs` 直接執行，不經過 `npx` / `.bin`：
+   *   本腳本其餘步驟都是「用 node 跑某個 .js/.mjs」的形式（見上面的 run()），
+   *   走 .bin 在 Windows 上會多一層 cmd.exe shim，結束碼容易被吃掉。
+   */
+  run(NODE, [path.join(ROOT, 'node_modules/vitest/vitest.mjs'), 'run']) === 0
+    ? ok('vitest')
+    : bad('單元測試失敗（輸出在上面）');
+
   const checks = [
     'check-i18n-leaks',
     'check-cache-key',

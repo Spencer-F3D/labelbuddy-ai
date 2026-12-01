@@ -1292,7 +1292,7 @@ handler 簽名拿不到 URL → `worker.ts` 與 `server.ts` 都改成
 **做了什麼**：
 1. **引入 vitest（唯一的測試框架，只用 1 個 devDependency）**：新增根目錄 `vitest.config.ts`。**刻意不共用 `vite.config.ts`** —— 後者載入 React/Tailwind plugin，且在載入時就執行 `computeBuildStamp()`（會呼叫 git）；被測的是純函式，不需要 DOM。`globals: false` 讓 `tsc --noEmit` 不必額外設定 `types`、不與既有的 `"types": ["vite/client"]` 衝突。收檔範圍用嚴格 glob `**/__tests__/**/*.test.ts`，**刻意避免誤收 `scripts/` 下 30 餘支 `check-*`／`verify-*`**（那些是 CLI，import 即執行、部分要網路）。
 2. **兩個測試檔共 64 條**：`server/__tests__/inputLimits.test.ts`（21 條：上限常數值 500/20000/30/40、`checkLength`/`checkCount` 邊界、`fenceUserText` 圍欄）、`server/__tests__/labelParser.test.ts`（43 條：單位換算 mg↔g／千分位／逗號當小數點、OCR 雜訊含全形數字與 l/I/o/O 誤認與形近字、區段切分讓成分表數字不被誤讀、誠實門檻 <3 欄位或非食品要 ok=false、缺漏欄位補 0、品名抽取雜訊白名單、過敏原否定詞「無花生」、普林/磷鉀推斷、退化輸入）。
-3. **接線**：`package.json` 新增 `"test": "vitest run"`、`"test:watch": "vitest"`，並把 `test` 插進 `verify:all` 的 `lint` 之後（現在 15 關）。
+3. **接線（兩個地方，缺一不可）**：`package.json` 新增 `"test": "vitest run"`、`"test:watch": "vitest"`，並把 `test` 插進 `verify:all` 的 `lint` 之後（現在 15 關）。★ **同時加進 `scripts/ship-all.mjs` 步驟 1** —— 因為 `verify:all` 是「建議」（人要記得跑），`ship-all` 才是「閘門」（沒過就不部署）；只放進前者等於**測試失敗仍然可以上線**，那測試就只是裝飾。
 4. **版本號 1.0.0 → 1.0.1、`VERSION_CODE` 1 → 2**（使用者授權由我決定策略）：本次多了一個 runtime 行為（鈉的形近字）且無破壞性變更，依語意化版本屬 patch。`version.properties`（唯一來源）與 `package.json` 同步，`check:version` 10/10 通過。
 5. **修掉一個真實 bug（見下）**，並用 `it.fails` 記錄另一個不修的缺陷。
 6. **文件**：`README.md` 新增 §7.1「單元測試（vitest）」（為什麼獨立設定檔、`globals:false` 的理由、`it.fails` 的用法）、§7 script 總數 40→42 並補 `test`/`test:watch` 兩列、§15 驗證體系「無單元測試框架」改為 15 關並補 `test`、§11.1 版本範例改為 1.0.1。`AI_COLLAB.md` 本則與 §2。
