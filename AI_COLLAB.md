@@ -169,7 +169,7 @@ npm run ship                   # 或雙擊「一鍵同步.bat」
 
 ## 2. 目前狀態（**每次改完請更新這一節**）
 
-- 最後更新：2026-12-02 01:30（版本 V1.0.1：AC-2 數值正確性）
+- 最後更新：2026-12-02 01:36（版本 V1.0.1：AC-3 版本與交付一致性，三管道已 re-ship）
 - 最新 commit：見 `git log -1`
 - ★ **2026-12-01 新增**：**單元測試框架（vitest）**。在這之前專案只有「型別檢查 ＋ 33 支專用腳本」，
   沒辦法測「一個純函式餵某個輸入會回什麼」。新增 `vitest.config.ts`、`npm run test` / `test:watch`，
@@ -1318,7 +1318,7 @@ handler 簽名拿不到 URL → `worker.ts` 與 `server.ts` 都改成
 
 **另一條已知但這次不修的缺陷（用 `it.fails` 記錄，不註解掉）**：`repairDigitConfusions()` 的規則是 `.replace(/(?<=\d)[oO](?=\d)/g, '0')` —— **O 前後都必須是數字**，所以「19O」這種**結尾**的 O 不會被修正，解析成 `19` 而不是 `190`，**誤差 10 倍且無錯誤訊息**。不順手修的理由：放寬會誤傷 `19oz`／`2OZ`，安全修法是「O 後接單位字元或字串結尾才修」，需與 `readValueAfter()` 的單位偵測一起改，屬獨立改動。用 `it.fails` 的好處是：修好後測試會**變成紅燈**，逼迫修改者把它改回 `it` 並更新期望值 —— 缺陷因此有可執行的紀錄，而不是一行會被忽略的註解。
 
-**怎麼驗證**：`npx vitest run` → `Test Files 4 passed (4)`、`Tests 104 passed | 0 expected fail (104)`；`npx tsc --noEmit` exit 0；`npm run verify:all` **15 關全綠 exit 0**（`test` 已含在其中）；`npm run check:version` 10 通過 / 0 失敗（V1.0.1、versionCode 2）。
+**怎麼驗證**：`npx vitest run` → `Test Files 5 passed (5)`、`Tests 122 passed (122)`、**0 expected fail**；`npx tsc --noEmit` exit 0；`npm run verify:all` **15 關全綠 exit 0**（`test` 已含在其中）；`npm run check:version` **14 通過 / 0 失敗**（V1.0.1、versionCode 2、lockfile 同步、tag `v1.0.1` 存在）。
 
 **已 ship**：`npm run ship` 六步全過，`check:consistency` **18 項全部通過** ——
 GitHub = `c7eb86c`、線上 bundle `index--XHejavg.js`、APK `營養放大鏡_20261201.apk`，
@@ -1394,3 +1394,32 @@ return `<<<${tag}_BEGIN>>>\n${text}\n<<<${tag}_END>>>`;
 - `labelParser.test.ts`：`it.fails` 翻成 `it`，並補「盎司寫法不受影響」與「`5OO` → 500」兩條對照測試。
 
 **怎麼驗證**：`npx vitest run` → `Test Files 5 passed (5)`、`Tests 122 passed (122)`（**0 expected fail**，兩個 `it.fails` 都結清了）；`npx tsc --noEmit` exit 0；`npx tsx scripts/check-cache-key.ts` 16 通過 / 0 失敗；`npm run verify:all` **15 關全綠 exit 0**。
+
+### 2026-12-01（AC-3）版本與交付一致性：lockfile 停在 1.0.0、release tag 從缺、README 三處矛盾
+
+**問題（四項，全部是「宣稱有做、實際沒做」）**
+
+1. **CF-1 lockfile 停在 1.0.0**：`package.json` 已是 1.0.1，`package-lock.json:3,9` 仍是 1.0.0，而 `check-version.ts` 全文沒有 "lock" 這個字 → 一路綠燈。後果不只是顯示怪怪的：`npm ci` 的安裝紀錄、`npm ls`、SCM 版本標記全部指向一個不存在的版本，且不會有任何錯誤訊息。
+2. **CF-7 沒有 release tag**：`git tag` 只有 `backup/pre-review-20261130`。沒有 tag 就不能 checkout 回某一版、不能 diff 兩版、線上跑的是哪個 commit 只能靠 commit 訊息猜。
+3. **CF-4 README:511 仍寫「無單元測試」**：與 §7.1／§15 直接矛盾 —— 導入 vitest 當天就過期了，典型的文件漂移。
+4. **CF-5 README:204 自相矛盾**：同一行先列 `check:joins` 又寫「不進 `verify:all`」，而實際上它在裡面。
+
+**修法**
+
+- lockfile 兩處根版本同步為 1.0.1（**只改這兩行**）。`check-version.ts` 新增第 6 類檢查（`packages[""].version` 對 `version.properties`、根 `version` 對 `packages[""]`）；`check-consistency.ts` 加入同一組比對。
+- 補 `v1.0.0` → `4013445`、`v1.0.1` → `de03e59`（annotated tag，已推 GitHub），並在 `check-version.ts` 新增第 7 類檢查。
+- README 三處改正：`:204` 改三段式（哪些進 verify:all／為什麼 `check:consistency` 不在裡面／哪些才需要 dev server）；`:511` 改成「有單元測試了」並註明是文件漂移；腳本支數 `33` → `32`（`ls scripts/*.{ts,mjs,ps1}` 扣掉 `_` 開頭，實測）、ship 第 1 步 `10 支` → `11 支`。
+
+**⚠️ 兩個刻意的判斷，值得記下來**
+
+- **不用 `npm install --package-lock-only`**（計畫書的建議）。實測產生 **13,068 行 diff**：904 個套件重排、多出 `@tailwindcss/oxide-wasm32-wasi` 的 inBundle 依賴、整檔換成 CRLF。那是 npm 版本差異的副作用，與「同步版本號」無關，會讓 lockfile 在無關處變動。改為精確替換兩行後 `npm ci --dry-run` 通過（exit 0），證明仍一致。
+- **tag 檢查刻意容錯**。CI 常是 `fetch-depth: 1`，抓不到 tag —— 那不是「版本不一致」，不該讓閘門紅燈。所以 git 不可用或零個 v* tag 時只警告；**有** v* tag 但少了當前版本那一顆才算失敗。判斷「什麼時候該紅燈」和「怎麼檢查」一樣重要，否則檢查會被關掉。
+
+**反向驗證（不做這步就只是又一個假綠燈）**
+
+把 lockfile 暫時改回 1.0.0 → `check-version` 必須紅燈。實測：
+`❌ lockfile 的 packages[""].version 與 version.properties 一致 — lockfile 是 "1.0.0"，version.properties 是 "1.0.1"`（12 通過 / 1 失敗）；還原後 14 通過 / 0 失敗。
+
+**怎麼驗證**：`npm run check:version` → **14 通過 / 0 失敗**；`npm run check:consistency` → **19 項全部通過**（0 警告）；`npx tsc --noEmit` exit 0；`npm ci --dry-run` exit 0；`git ls-remote --tags origin` 可見 `v1.0.0` / `v1.0.1`。
+
+**已 ship**：`npm run ship` 六步全過，指紋 `462f416+48b8f1e6279a` 三管道一致（線上新 bundle `index-H-CYlLps.js`、APK `營養放大鏡_20261202.apk` 15 MB）。
