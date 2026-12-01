@@ -1320,6 +1320,14 @@ handler 簽名拿不到 URL → `worker.ts` 與 `server.ts` 都改成
 
 **怎麼驗證**：`npx vitest run` → `Test Files 2 passed (2)`、`Tests 62 passed | 2 expected fail (64)`（238ms）；`npx tsc --noEmit` exit 0；`npm run verify:all` **15 關全綠 exit 0**（`test` 已含在其中）；`npm run check:version` 10 通過 / 0 失敗（V1.0.1、versionCode 2）。
 
+**已 ship**：`npm run ship` 六步全過，`check:consistency` **18 項全部通過** ——
+GitHub = `c7eb86c`、線上 bundle `index--XHejavg.js`、APK `營養放大鏡_20261201.apk`，
+建置指紋 `c7eb86c+eed1dcd6d2be` 三者一致，版本號三處皆 `V1.0.1`（versionCode 2）。
+
+★ **`ship-all.mjs` 步驟 1 也加了 vitest**（不只放 `verify:all`）：`verify:all` 是「建議」（人要記得跑），
+`ship-all` 才是「閘門」（沒過就不部署）。只放進前者等於**測試失敗仍然可以上線**，那測試就只是裝飾。
+另一個 commit `c7eb86c` 就是這一件事。
+
 **還沒做／有疑問**：
 - `fenceUserText()` 圍欄可被使用者輸入繞過（`<<<LABEL_END>>>` 能提前閉合）—— 已用 `it.fails` 記錄，修法是改 nonce 或轉義 `<<<`。
 - 尾端 O 不修正（同上，`it.fails`）。
