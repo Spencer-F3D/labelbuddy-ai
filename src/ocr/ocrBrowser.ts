@@ -105,6 +105,25 @@ const ASSET_PATHS = {
 };
 
 /**
+ * ★★ 2026-12-02（AC-7）：單次辨識的硬性時限。
+ *
+ * 【為什麼一定要有】
+ *   `enqueue()` 把辨識任務串成序列（同一時間只能有一個 recognize 搶 worker）。
+ *   舊版**完全沒有時限**：只要 `worker.recognize()` 卡住不 resolve，
+ *   這次任務就永遠 pending，而它是**整條佇列的頭** ——
+ *   接著每一次掃描都會排在它後面，**永久排隊、永遠不會失敗也不會成功**。
+ *   使用者看到的是「一直在分析中」，連錯誤訊息都沒有。
+ *
+ *   這正是 AC-7 驗收標準第 2 項「異常圖不讓後續永久排隊」。
+ *
+ * 【為什麼是 60 秒】
+ *   實測一張 1000×1400 的標籤在低階手機上辨識約 3～8 秒；
+ *   第二輪（1440px ＋ 灰階拉伸）約 10～20 秒。60 秒足夠涵蓋慢機，
+ *   又能把「真的卡死」與「只是慢」分開。
+ */
+const RECOGNIZE_TIMEOUT_MS = 60_000;
+
+/**
  * 最近一次 OCR 的診斷資訊（2026-10-03）。
  *
  * ★★【為什麼需要這個】
@@ -174,6 +193,14 @@ export interface BrowserOcrResult {
    *   `image`  —— 圖片本身有問題（空白、格式不支援）
    */
   errorKind?: 'engine' | 'image';
+  /**
+   * ★ 2026-12-02（AC-7）：這次是不是「等到時限都沒回來」。
+   *
+   * 與 `errorKind === 'engine'` 分開的原因：兩者的使用者建議不同。
+   * 逾時是「這台裝置跑不動／圖片太大」—— 重試同一張大概也不會好，
+   * 應該建議換一張或改用雲端；而載入失敗是「網路沒抓到 6.4 MB」—— 重試有用。
+   */
+  timedOut?: boolean;
 }
 
 /**
@@ -187,10 +214,54 @@ let workerPromise: Promise<Worker> | null = null;
 /** 序列化任務，避免同一時間有兩個 recognize 搶同一個 worker */
 let taskQueue: Promise<unknown> = Promise.resolve();
 
-function enqueue<T>(task: () => Promise<T>): Promise<T> {
+/**
+ * ★★ 2026-12-02（AC-7）：`enqueue` 加上時限與「卡死後仍放行佇列」。
+ *
+ * 【原本的兩個問題】
+ *   1. **沒有時限**：`task()` 永遠不 resolve 時，`run` 永遠 pending，
+ *      `taskQueue` 也就永遠在等它 → 之後每一次辨識都排在這顆死結後面，
+ *      永久排隊（不是失敗，是「永遠不結束」）。
+ *   2. **卡死的 worker 會被沿用**：就算靠外部手段解開佇列，
+ *      下一次 `getWorker()` 拿到的還是同一個壞掉的 worker。
+ *
+ * 【這裡的做法】
+ *   逾時就 `reject`，並把該語言的 worker 從快取移除
+ *   （`workerPromises.delete`），讓下一次重新建立一個乾淨的。
+ *   ⚠️ 真正的 `task()` 沒辦法「取消」—— tesseract 沒有提供 abort。
+ *      它可能稍後才結束，那時它的結果會被丟棄（promise 已經 reject 了），
+ *      而 `taskQueue` 用的是 `run.catch(...)`，所以那顆未結束的任務
+ *      不會拖住後面的任務。這正是「不讓後續永久排隊」的關鍵。
+ */
+function enqueue<T>(task: () => Promise<T>, timeoutMs = RECOGNIZE_TIMEOUT_MS): Promise<T> {
   const run = taskQueue.then(task, task);
-  taskQueue = run.catch(() => undefined);
-  return run;
+  /**
+   * ⚠️ `taskQueue` 指的是「**有上限的**」那一條 —— 不能直接接 `run`，
+   *    否則時限只是多了一個 reject，佇列本身還是被卡死的那顆拖著。
+   */
+  const guarded = new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(`OCR_TIMEOUT:${timeoutMs}`));
+    }, timeoutMs);
+    run.then(
+      (v) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(e);
+      }
+    );
+  });
+  taskQueue = guarded.catch(() => undefined);
+  return guarded;
 }
 
 /**
@@ -204,7 +275,27 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
  *   這種「狀態顯示與事實相反」正是本專案紅線要避免的那類 bug。
  */
 export type BrowserOcrState = 'idle' | 'loading' | 'ready';
-let ocrState: BrowserOcrState = 'idle';
+
+/**
+ * ★★ 2026-12-02（AC-7）：狀態改成**以語言組合為鍵**。
+ *
+ * 【原本的 bug】
+ *   舊版是單一個 `let ocrState`。第一輪（`chi_tra+eng`）建好時它就是 'ready'，
+ *   但第二輪要用的 `chi_tra` 根本還沒開始下載 ——
+ *   開發者面板顯示「已載入」，使用者照著去掃，第二輪卻要重新等 6.4 MB。
+ *   （`getWorker` 本來就以語言為鍵建 worker，只有狀態沒有跟上。）
+ */
+const ocrStates = new Map<string, BrowserOcrState>();
+
+function setOcrState(langs: string, state: BrowserOcrState): void {
+  if (state === 'idle') ocrStates.delete(langs);
+  else ocrStates.set(langs, state);
+}
+
+/** 指定語言組合的狀態；省略時代表「最常用的那一組」。 */
+export function getBrowserOcrStateOf(langs: string = OCR_LANGS): BrowserOcrState {
+  return ocrStates.get(langs) ?? 'idle';
+}
 
 /**
  * 建立（或取用既有的）worker。
@@ -224,7 +315,7 @@ function getWorker(langs: string = OCR_LANGS): Promise<Worker> {
   const existing = workerPromises.get(langs);
   if (existing) return existing;
 
-  ocrState = 'loading';
+  setOcrState(langs, 'loading');
   const created = createWorker(langs, 1, {
     ...ASSET_PATHS,
     // traineddata 是未壓縮的原始檔，必須關閉 gzip 期待
@@ -234,13 +325,13 @@ function getWorker(langs: string = OCR_LANGS): Promise<Worker> {
     },
   })
     .then((worker) => {
-      ocrState = 'ready';
+      setOcrState(langs, 'ready');
       return worker;
     })
     .catch((err) => {
       // 建立失敗就把這一筆清掉，下次掃描可以重試
       workerPromises.delete(langs);
-      ocrState = 'idle';
+      setOcrState(langs, 'idle');
       throw err;
     });
   workerPromises.set(langs, created);
@@ -264,9 +355,10 @@ export async function recognizeLabelTextInBrowser(
   }
 
   const startedAt = Date.now();
+  const langs = langsOverride ?? OCR_LANGS;
   try {
     const text = await enqueue(async () => {
-      const worker = await getWorker(langsOverride);
+      const worker = await getWorker(langs);
       // 瀏覽器端的 recognize 直接接受 data URL，不需要先轉成 Buffer
       const { data } = await worker.recognize(imageDataUrl);
       return data.text || '';
@@ -289,8 +381,32 @@ export async function recognizeLabelTextInBrowser(
      * 但舊版一律顯示「請重拍」，使用者就一直在原地重拍。
      * 判斷方式：只要錯誤不是「圖片」相關，就是引擎問題。
      */
-    const msg = err?.message || String(err);
-    const isImageProblem = /圖片|image|decode|畫布/i.test(msg);
+    const rawMsg = err?.message || String(err);
+    /**
+     * ★★ 2026-12-02（AC-7）：逾時單獨處理，而且**必須先把壞掉的 worker 丟掉**。
+     *   不丟掉的話下一次 `getWorker(langs)` 會拿回同一個卡死的 worker，
+     *   於是每一輪都逾時 —— 使用者看到的是「怎麼試都不行」。
+     */
+    const timedOut = rawMsg.startsWith('OCR_TIMEOUT:');
+    if (timedOut) {
+      workerPromises.delete(langs);
+      setOcrState(langs, 'idle');
+    }
+    /**
+     * ★★ 2026-12-02（AC-7）：把引擎的原文**在地化**（計畫書 FF-8）。
+     *
+     * 【為什麼】Tesseract 的錯誤是英文技術訊息，例如
+     *   `Error: Network error: Failed to fetch tesseract-core-simd.wasm`。
+     *   它會直接顯示在英文介面（甚至中文介面）給長者看 ——
+     *   既看不懂，也無法行動。真正該講的是「引擎沒有載入成功，請重試」。
+     *   原文仍然保留給 `recordDiagnostics`／開發者面板，只是不給使用者看。
+     */
+    const msg = timedOut
+      ? 'OCR_TIMEOUT'
+      : /圖片|image|decode|畫布/i.test(rawMsg)
+        ? rawMsg
+        : `引擎載入或辨識失敗（原始訊息：${rawMsg}）`;
+    const isImageProblem = !timedOut && /圖片|image|decode|畫布/i.test(rawMsg);
     /**
      * ★ 把失敗的具體原因記錄下來 —— 這是「使用者說不行、我卻重現不出來」
      *   唯一的突破口（見檔案上方的 OcrDiagnostics 說明）。
@@ -298,8 +414,12 @@ export async function recognizeLabelTextInBrowser(
     recordDiagnostics({
       outcome: isImageProblem ? 'image-error' : 'engine-error',
       textLength: 0,
-      error: msg,
-      engineReady: ocrState === 'ready',
+      /**
+       * ⚠️ 這裡記的是**原始**訊息（`rawMsg`），不是給使用者看的那句。
+       *    開發者面板要的正是 Tesseract 的原文 —— 那是唯一能查的原因。
+       */
+      error: rawMsg,
+      engineReady: getBrowserOcrStateOf(langs) === 'ready',
       elapsedMs: Date.now() - startedAt,
       at: new Date().toLocaleTimeString(),
       rawText: '',
@@ -309,6 +429,7 @@ export async function recognizeLabelTextInBrowser(
       text: '',
       error: msg,
       errorKind: isImageProblem ? 'image' : 'engine',
+      ...(timedOut ? { timedOut: true as const } : {}),
     };
   }
 }
@@ -444,6 +565,23 @@ export function warmUpBrowserOcr(): void {
   void getWorker().catch(() => {
     /* 預熱失敗就等正式掃描時再試 */
   });
+  /**
+   * ★★ 2026-12-02（AC-7 / BS-10）：**第二輪的語言也要預熱**。
+   *
+   * 【原本的 bug】
+   *   只預熱 `OCR_LANGS_PRIMARY`（`chi_tra+eng`）。第二輪改用
+   *   `OCR_LANGS_FALLBACK`（`chi_tra`）—— 那是**另一份語言模型**，
+   *   從沒下載過。於是「第一輪讀不清楚 → 自動第二輪」這條補救路徑，
+   *   會在超市（訊號最差的地方）臨時再抓一次模型，然後失敗。
+   *   補救機制在最需要它的時候最脆弱。
+   *
+   * 【為什麼可以排隊而不阻塞】
+   *   `getWorker()` 只回 promise，不 await；兩份模型會依序下載。
+   *   第二份只在「真的需要第二輪」時才用得到，先抓好純粹是備援。
+   */
+  void getWorker(OCR_LANGS_FALLBACK).catch(() => {
+    /* 第二輪的模型抓不到不影響第一輪，等真的要用時再試一次 */
+  });
 }
 
 /**
@@ -458,12 +596,18 @@ export function warmUpBrowserOcr(): void {
  *    要三態請用 `getBrowserOcrState()`。
  */
 export function isBrowserOcrReady(): boolean {
-  return ocrState === 'ready';
+  return getBrowserOcrStateOf(OCR_LANGS) === 'ready';
 }
 
-/** 引擎三態（給開發者面板顯示用）。 */
+/**
+ * 引擎三態（給開發者面板顯示用）。
+ *
+ * ⚠️ 2026-12-02（AC-7）：現在回報的是**第一輪那組語言**（`chi_tra+eng`）的狀態。
+ *    開發者面板代表的是「能不能掃」，而能不能掃取決於第一輪的模型。
+ *    要看特定語言的狀態請用 `getBrowserOcrStateOf(langs)`。
+ */
 export function getBrowserOcrState(): BrowserOcrState {
-  return ocrState;
+  return getBrowserOcrStateOf(OCR_LANGS);
 }
 
 /**
@@ -483,7 +627,7 @@ export async function shutdownBrowserOcr(): Promise<void> {
    */
   const all = Array.from(workerPromises.values());
   workerPromises.clear();
-  ocrState = 'idle';
+  ocrStates.clear();
   if (pending) all.push(pending);
   for (const p of new Set(all)) {
     try {

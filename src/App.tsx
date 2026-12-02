@@ -1056,6 +1056,16 @@ export default function App() {
   const [ocrEngineFailed, setOcrEngineFailed] = useState<boolean>(false);
 
   /**
+   * ★ 2026-12-02（AC-7）：這次失敗是不是「讀太久超時」。
+   *
+   * 與 `ocrEngineFailed` 分開的理由：逾時與載入失敗的建議動作不同。
+   *   逾時   → 建議換一張或改用雲端（重試同一張大概不會好）
+   *   載入失敗 → 建議重試（網路問題，重試真的有用）
+   * 舊版只有一個旗標，逾時被塞進「重試」分支，等於叫使用者重試五次都一樣。
+   */
+  const [ocrTimedOut, setOcrTimedOut] = useState<boolean>(false);
+
+  /**
    * 是否顯示「改用雲端讀取」的備援按鈕（2026-10-03）。
    *
    * 【為什麼要有這個】
@@ -1458,6 +1468,7 @@ export default function App() {
   const handleUseCloudFallback = async () => {
     setCloudFallbackOffered(false);
     setOcrEngineFailed(false);
+    setOcrTimedOut(false);
     handleChangeAnalysisMode('cloud_image');
     // handleChangeAnalysisMode 只更新 state，這裡需要等它生效後才重跑，
     // 所以直接帶著新模式往下走（重新壓縮 → 送雲端）
@@ -1475,6 +1486,7 @@ export default function App() {
     // 其餘的狀態重置（isLoading／秒數計時／errorMessage…）都在
     // sendImageForAnalysis 的開頭統一處理，這裡不重複。
     setOcrEngineFailed(false);
+    setOcrTimedOut(false);
     // 引擎可能剛剛才失敗，這裡順便再預熱一次
     warmUpBrowserOcr();
     const compressed = await compressImage(
@@ -1884,8 +1896,27 @@ export default function App() {
          *   → 引擎失敗時：**不送後端**、不叫使用者重拍，
          *     直接說「辨識引擎沒有載入成功」並給一顆重試鈕。
          */
+        /**
+         * ★★ 2026-12-02（AC-7）：逾時與「引擎沒載入」分開顯示。
+         *
+         * 兩者的建議動作不同 —— 逾時是「這台裝置算不完這張圖」，
+         * 重試同一張大概不會好；載入失敗是「那 6 MB 沒抓到」，重試有用。
+         * 舊版把逾時也丟進 engine 分支，於是畫面一直叫使用者
+         * 「用同一張照片再試一次」，而他重試了五次都一樣。
+         */
+        if (ocr && !ocr.ok && ocr.timedOut) {
+          setOcrEngineFailed(false);
+          setOcrTimedOut(true);
+          setCloudFallbackOffered(mode !== 'cloud_image');
+          setErrorMessage(t('scan.errOcrTimeout'));
+          speakText(t('scan.errOcrTimeout'), { rate: 0.88, preferLanguage: ttsLang });
+          setAnalysisResult(null);
+          return;
+        }
+
         if (ocr && !ocr.ok && ocr.errorKind === 'engine') {
           setOcrEngineFailed(true);
+          setOcrTimedOut(false);
           /**
            * ★ 2026-11-30（審查報告「待驗證群」）：用**這次鎖定的** `mode`，
            *   不是即時的 `analysisMode` state。
@@ -2210,6 +2241,41 @@ export default function App() {
       if (silentWatchTimerRef.current !== null) {
         clearTimeout(silentWatchTimerRef.current);
         silentWatchTimerRef.current = null;
+      }
+      /**
+       * ★★ 2026-12-02（AC-7）：另外三個 timer 也必須清。
+       *
+       * 【原本的 bug】
+       *   `loadingTickRef` 是 `setInterval(...)`，每秒 `setLoadingSeconds(s => s + 1)`；
+       *   它只在 `sendImageForAnalysis` 的 **finally** 裡被清掉。
+       *   但使用者可以在「分析中」直接把頁面關掉／切走（loading 畫面有自己的
+       *   離開方式，瀏覽器也會真的卸載）—— 這時 finally 永遠不會執行，
+       *   interval 會**一直活著**，每秒對已卸載的元件呼叫 setState。
+       *   在手機上這是「App 用一陣子就變慢」的來源之一：
+       *   每一次中斷的掃描都留下一條永不停止的 1 秒心跳。
+       *
+       *   `latencyTimerRef` 同理（`armLatencyTimer` 的 setTimeout），
+       *   卸載後才觸發會 `setIsNetworkDelayed(true)` 並觸發語音提示。
+       *
+       *   `devTapTimerRef` 是「連點 7 下標題」的重置 timer（2 秒），
+       *   洩漏本身不致命，但一樣是卸載後才執行 —— 而它會動到
+       *   `devTapCountRef`，下次掛載時使用者可能少點一下就開面板。
+       *
+       * 【為什麼不在 finally 之外各處補】
+       *   finally 只涵蓋「正常結束」。洩漏發生在「沒結束」——
+       *   卸載是唯一能保證涵蓋所有路徑的地方。
+       */
+      if (loadingTickRef.current !== null) {
+        clearInterval(loadingTickRef.current);
+        loadingTickRef.current = null;
+      }
+      if (latencyTimerRef.current !== null) {
+        clearTimeout(latencyTimerRef.current);
+        latencyTimerRef.current = null;
+      }
+      if (devTapTimerRef.current !== null) {
+        clearTimeout(devTapTimerRef.current);
+        devTapTimerRef.current = null;
       }
     };
   }, []);
@@ -2856,10 +2922,18 @@ export default function App() {
                     <AlertCircle className="w-[40px] h-[40px] text-white" />
                   </span>
                   <h3 className={`${TYPE.conclusion} ${WEIGHT.strong} text-[#501313] leading-tight [text-wrap:balance]`}>
-                    {ocrEngineFailed ? t('scan.engineTitle') : t('scan.retakeTitle')}
+                    {ocrTimedOut
+                      ? t('scan.timeoutTitle')
+                      : ocrEngineFailed
+                        ? t('scan.engineTitle')
+                        : t('scan.retakeTitle')}
                   </h3>
                   <p className={`${TYPE.body} ${WEIGHT.normal} text-[#791F1F] leading-snug`}>
-                    {ocrEngineFailed ? t('scan.engineSubtitle') : t('scan.retakeSubtitle')}
+                    {ocrTimedOut
+                      ? t('scan.retakeSubtitle')
+                      : ocrEngineFailed
+                        ? t('scan.engineSubtitle')
+                        : t('scan.retakeSubtitle')}
                   </p>
                 </div>
 
@@ -2894,7 +2968,16 @@ export default function App() {
                     </button>
                   </div>
                 )}
-                {ocrEngineFailed ? (
+                {ocrTimedOut ? (
+                  /* ★ 2026-12-02（AC-7）：逾時不給「再試同一張」——
+                     那張照片已經被證明算不完，重試只是在燒手機的電。
+                     給的是「換一張」與說明，雲端備援按鈕已在上方。 */
+                  <div className="flex flex-col gap-[10px]">
+                    <p className={`${TYPE.secondary} ${WEIGHT.normal} text-[#501313] bg-white/70 rounded-[12px] p-[12px] leading-snug border border-[#F09595]`}>
+                      {t('scan.timeoutHint')}
+                    </p>
+                  </div>
+                ) : ocrEngineFailed ? (
                   <div className="flex flex-col gap-[10px]">
                     <p className={`${TYPE.secondary} ${WEIGHT.normal} text-[#501313] bg-white/70 rounded-[12px] p-[12px] leading-snug border border-[#F09595]`}>
                       {t('scan.engineHint')}

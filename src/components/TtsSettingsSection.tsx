@@ -23,6 +23,7 @@
 import React, { useEffect, useState } from 'react';
 import { Volume2, VolumeX, Languages } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import type { TranslationKey } from '../i18n/translations';
 // ⚠️ 2026-10-09：`setTtsVolume` / `setTtsVoiceLang` 已移到父層（App.tsx）呼叫 ——
 //    子元件改成受控後只負責回報，寫入儲存是父層的事（單一寫入點）。
 import { getTtsSettings, resolveVoiceLang } from '../utils/ttsSettings';
@@ -38,6 +39,60 @@ import {
   loadNativeVoices,
   type TTSLanguage,
 } from '../utils/tts';
+
+/**
+ * ★ 2026-12-02（AC-7 / BS-10）：把語音診斷的 `error` 字串在地化。
+ *
+ * 【問題】
+ *   `TtsDiagnostic.error` 存的是**原始錯誤**，有三種寫法混在一起：
+ *     · `'瀏覽器沒有 Web Speech API'`            ← 中文
+ *     · `'not-allowed'` / `'network'` / `'audio-busy'` ← 瀏覽器給的英文代碼
+ *     · `String(err)`                             ← 外掛丟出來的任意文字
+ *   設定頁把這串**原樣接在句子後面**（`{voiceUsed} · not-allowed`）。
+ *   英文介面出現中文、中文介面出現 `not-allowed` —— 兩邊都有一半是外星話。
+ *
+ * 【做法：認得出來的代碼才翻譯，其餘用泛用說法】
+ *   刻意**不**把原始字串丟掉 —— 泛用說法之外仍附上原文在括號裡，
+ *   因為這是「聽不到聲音」的求助畫面，開發者與使用者看的是同一頁；
+ *   把原文藏起來只會讓下一次debug 更難。
+ *   但若是完全認不得的字串（外掛任意文字），只顯示泛用說法，
+ *   因為那種字串對使用者沒有任何意義，只是噪音。
+ *
+ * ⚠️ 只比對**已知的** Web Speech API 錯誤代碼
+ *    （https://wicg.github.io/speech-api/#speechsynthesiserrorevent-error）
+ *    加上本專案自己產生的兩個中文字串。
+ */
+function describeTtsError(
+  raw: string,
+  t: (key: TranslationKey, vars?: Record<string, string | number>) => string
+): string {
+  const value = raw.trim();
+  const lower = value.toLowerCase();
+  /**
+   * 已知代碼 → 白話。順序無關（都是整串比對），但 `no-voice` 要在
+   * `voice` 相關之前，避免 `not-allowed` 被 `allowed` 之類的寬鬆比對吃掉。
+   */
+  if (lower === 'not-allowed' || lower === 'not-allowed-by-user-agent') {
+    return t('settings.sound.errBusy');
+  }
+  if (lower.startsWith('network')) {
+    return t('settings.sound.errNetwork');
+  }
+  if (lower === 'audio-busy' || lower === 'audio-hardware' || lower === 'device-unavailable') {
+    return t('settings.sound.errBusy');
+  }
+  if (lower === 'synthesis-failed' || lower === 'synthesis-unavailable' || lower === 'language-unavailable') {
+    return t('settings.sound.errEngine');
+  }
+  // 本專案自己產生的中文原文
+  if (value.includes('Web Speech API')) {
+    return t('settings.sound.errEngine');
+  }
+  if (value === 'empty-text') {
+    return t('settings.sound.emptyText');
+  }
+  return t('settings.sound.errUnknown');
+}
 
 /** 朗讀語言的三個選項（2026-10-04 使用者指定） */
 const VOICE_LANGS: TTSLanguage[] = ['cantonese', 'mandarin', 'english'];
@@ -243,7 +298,7 @@ export const TtsVolumeSection: React.FC<TtsVolumeSectionProps> = ({ value, onCha
                 {t('settings.sound.voiceUsed')}: {d.voiceName ?? t('settings.sound.noVoice')}
                 {' · '}
                 {outcomeLabel}
-                {d.error ? ` · ${d.error}` : ''}
+                {d.error ? ` · ${describeTtsError(d.error, t)}` : ''}
               </p>
             );
           })()}

@@ -30,7 +30,7 @@
  *   - 不給醫療建議：熱量與營養素都是**估算值**，畫面上必須寫明。
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Dumbbell,
   CalendarRange,
@@ -429,7 +429,43 @@ const LogTab: React.FC<{
         前端也必須把這件事寫在畫面上 —— 使用者有權在按下按鈕前知道。 */
   const [report, setReport] = useState<FitnessReportData | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
-  const [reportError, setReportError] = useState(false);
+  /**
+   * ★ 2026-12-02（AC-7）：從 boolean 改成「原因」。
+   *   `false` = 沒問題、`'failed'` = 真的失敗、`'quota'` = 今天額度用完。
+   *   兩者的文案與下一步完全不同 —— 額度用完叫使用者「稍後再試」是騙人的，
+   *   要等到明天；講錯會讓他一整天一直重按。
+   */
+  const [reportError, setReportError] = useState<false | 'failed' | 'quota'>(false);
+
+  /**
+   * ★★ 2026-12-02（AC-7）：AI 週報的請求要被**取消**，而不是留在那裡跑。
+   *
+   * 【原本的 bug】
+   *   `fetch` 沒有 AbortController，也**沒有檢查 `res.ok`**：
+   *   - 使用者在等待期間切到別的分頁／離開健身專區，請求照樣在跑，
+   *     回來後 `setReport(...)` 對已卸載的元件呼叫 setState。
+   *   - HTTP 500 若回的是 JSON（本專案所有錯誤都是 `{error, message}`），
+   *     `json?.success` 是 undefined → 走 else → `setReportError(true)`，
+   *     這個還算對；但若回的是**平台錯誤頁的 HTML**，`res.json()` 會拋錯，
+   *     也走 catch → 一樣算錯。真正被掩蓋的是「200 但 body 殘缺」：
+   *     那種情況會被當成「沒有資料」而靜默顯示空白，使用者以為報告是空的。
+   *
+   * 【為什麼用 ref 而不是 state】
+   *   AbortController 本身不該觸發重繪（它不影響畫面）。
+   *   用 state 會讓每次請求開始時多一次不必要的 render。
+   */
+  const reportAbortRef = useRef<AbortController | null>(null);
+  const reportMountedRef = useRef(true);
+
+  useEffect(() => {
+    reportMountedRef.current = true;
+    return () => {
+      reportMountedRef.current = false;
+      /** 卸載時把還在飛的請求收掉 —— 否則它會回來對已消失的元件 setState */
+      reportAbortRef.current?.abort();
+      reportAbortRef.current = null;
+    };
+  }, []);
 
   const generateReport = async () => {
     // ★ 同意閘門：選「只在本機」時，這裡連請求都不該發出去。
@@ -438,6 +474,10 @@ const LogTab: React.FC<{
     setReportLoading(true);
     setReportError(false);
     setReport(null);
+    /** 前一次還沒回來就再按一次 → 先把舊的收掉，避免兩份結果互相比賽 */
+    reportAbortRef.current?.abort();
+    const controller = new AbortController();
+    reportAbortRef.current = controller;
     try {
       // 近 7 天（與圖表同一段區間）
       const since = weekly[0]?.date ?? today();
@@ -455,6 +495,7 @@ const LogTab: React.FC<{
       const res = await fetch(apiUrl('/api/fitness-report'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           language: lang,
           goal: state.goal,
@@ -471,16 +512,38 @@ const LogTab: React.FC<{
           localOnly,
         }),
       });
-      const json = await res.json();
+      /**
+       * ★ 2026-12-02（AC-7）：先看 `res.ok`，再看 body。
+       *   `res.json().catch(() => ({}))` 是為了 HTML 錯誤頁 ——
+       *   直接 `await res.json()` 在拿到 `<!DOCTYPE html>` 時會拋 SyntaxError，
+       *   那個錯誤跟「網路斷了」長得一樣，會誤導後續判斷。
+       */
+      const json: any = await res.json().catch(() => ({}));
+      if (!reportMountedRef.current) return;
+      if (!res.ok) {
+        /**
+         * 429 = 今天額度用完（AC-5 的每日硬上限）。
+         * 這不是「壞了」，是一條明確的訊息，所以另外記一個原因。
+         */
+        setReportError(res.status === 429 ? 'quota' : 'failed');
+        return;
+      }
       if (json?.success && json.data) {
         setReport(json.data as FitnessReportData);
       } else {
-        setReportError(true);
+        setReportError('failed');
       }
-    } catch {
-      setReportError(true);
+    } catch (err: any) {
+      /**
+       * ⚠️ AbortError 不是錯誤 —— 那是我們自己取消的（卸載或重新產生）。
+       *    把它當成「報告產生失敗」會讓使用者在離開又回來時看到一個假錯誤。
+       */
+      if (err?.name === 'AbortError') return;
+      if (!reportMountedRef.current) return;
+      setReportError('failed');
     } finally {
-      setReportLoading(false);
+      if (reportAbortRef.current === controller) reportAbortRef.current = null;
+      if (reportMountedRef.current) setReportLoading(false);
     }
   };
 
@@ -669,8 +732,11 @@ const LogTab: React.FC<{
         )}
 
         {reportError && (
-          <p className="text-[16px] font-bold text-rose-800 bg-rose-50 border-2 border-rose-300 rounded-xl px-[12px] py-[10px] leading-snug">
-            {t('fit.reportError')}
+          <p
+            role="alert"
+            className="text-[16px] font-bold text-rose-800 bg-rose-50 border-2 border-rose-300 rounded-xl px-[12px] py-[10px] leading-snug"
+          >
+            {reportError === 'quota' ? t('fit.reportQuota') : t('fit.reportError')}
           </p>
         )}
 

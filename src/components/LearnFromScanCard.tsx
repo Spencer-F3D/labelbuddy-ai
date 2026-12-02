@@ -34,7 +34,7 @@
  *      拿它當學習卡會讓顏色語意混亂。
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { GraduationCap, Lightbulb, Volume2 } from 'lucide-react';
 import type { AnalysisMode, KnowledgeCard, LearnerProfileId, LabelAnalysisResult, QuizQuestion } from '../types';
 import { useI18n } from '../i18n/I18nContext';
@@ -84,6 +84,21 @@ export const LearnFromScanCard: React.FC<LearnFromScanCardProps> = ({
   const { t, language } = useI18n();
   const [quizState, setQuizState] = useState<QuizState>({ kind: 'loading' });
   const [markedRead, setMarkedRead] = useState(false);
+  /**
+   * ★ 2026-12-02（AC-7）：「聽」按鈕的雙態。
+   *
+   * 【原本的 bug】
+   *   舊版 `onClick` 直接 `stopSpeech(); speakText(...)`，**完全不記狀態**。
+   *   所以：按下之後按鈕還是寫「聽」，沒有任何「正在念」的回饋，
+   *   使用者會以為沒反應而連按 → 每次 `stopSpeech()` 都把前一句切掉，
+   *   結果從頭到尾只聽得到第一個字。
+   *   而且 `speakText` 回傳 `false`（沒送出）時我們也不知道。
+   *
+   * 【為什麼要跟 FoodEdClassroom 一樣兩個回呼都接】
+   *   `onError` 與 `onSilent` 都代表「不會再有聲音了」，
+   *   任何一個漏接，按鈕就永遠停在「停止」，使用者只剩重新載入一途。
+   */
+  const [listening, setListening] = useState(false);
   /** 題庫變更時重繪（AI 生成一題之後會寫進題庫） */
   const [bankTick, setBankTick] = useState(0);
 
@@ -107,8 +122,20 @@ export const LearnFromScanCard: React.FC<LearnFromScanCardProps> = ({
     [result]
   );
 
+  /**
+   * ★ 2026-12-02（AC-7）：給 AI 出題請求用的取消柄。
+   *   放在 state 宣告旁邊，與 `quizState` 同一組（兩者生命週期一致）。
+   */
+  const abortRef = useRef<AbortController | null>(null);
+
   useEffect(() => {
     let cancelled = false;
+    /**
+     * ★ 2026-12-02（AC-7）：每次 effect 重新跑（換一張標籤）都要有一個新的
+     *   AbortController；cleanup 時 abort 掉，才不會有兩個請求同時在飛。
+     */
+    const controller = new AbortController();
+    abortRef.current = controller;
     setQuizState({ kind: 'loading' });
 
     const answered = getAnsweredQuestionIds();
@@ -148,9 +175,20 @@ export const LearnFromScanCard: React.FC<LearnFromScanCardProps> = ({
     const primary = (result.nutrient_facts ?? []).find((f) => toLabelKey(f.name) !== null);
     (async () => {
       try {
+        /**
+         * ★★ 2026-12-02（AC-7）：加上 AbortSignal，並在卸載時收掉請求。
+         *
+         * 這個請求是「掃描完成後自動打一次 AI 出題」，使用者完全沒有等它。
+         * 若他在 1 秒內就切走（很常見 —— 掃完看到結果就往下滑），
+         * 請求會回來對已卸載的元件 setState。
+         * `cancelled` 旗標已經處理了「不要 setState」，但**請求本身還在燒額度**
+         * —— 它已經發出去了，AI 也真的生成了題目，只是我們丟掉結果。
+         * 用 AbortSignal 才能真的把它停掉（連線層就斷）。
+         */
         const res = await fetch(apiUrl('/api/quiz-question'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             labelKeys,
             labelContext: primary
@@ -169,8 +207,22 @@ export const LearnFromScanCard: React.FC<LearnFromScanCardProps> = ({
             localOnly: false,
           }),
         });
-        const json = await res.json();
+        /**
+         * ★ 2026-12-02（AC-7）：`res.json()` 在 HTML 錯誤頁會拋，
+         *   而且 `.catch(() => ({}))` 讓 500 的 JSON 也能被安全處理。
+         *   ⚠️ 但更重要的是下一行的 `res.ok` 判斷：
+         *   舊版完全沒有看狀態碼，於是 **HTTP 500 + `{error}`** 會被當成
+         *   「`json.data` 是 undefined → 沒有題目 → 靜默用內建題」。
+         *   使用者永遠不會知道 AI 掛了，而我們也永遠不會收到回報。
+         */
+        const json: any = await res.json().catch(() => ({}));
         if (cancelled) return;
+        if (!res.ok) {
+          /** 失敗要留下痕跡，但**不要**嚇使用者 —— 內建題庫照樣能出題 */
+          console.warn('[LabelBuddy AI] AI 出題失敗，改用內建題庫', res.status, json?.error);
+          setQuizState(fallback());
+          return;
+        }
         const q: QuizQuestion | null = json?.data ?? null;
         if (q) {
           // 立刻存進本機題庫 —— 同一台裝置下次就不用再生成（也省 AI 額度）
@@ -179,13 +231,25 @@ export const LearnFromScanCard: React.FC<LearnFromScanCardProps> = ({
         } else {
           setQuizState(fallback());
         }
-      } catch {
+      } catch (err: any) {
+        /**
+         * ⚠️ AbortError 是我們自己取消的（換標籤／卸載），不是失敗。
+         *    把它當成失敗會讓 `setQuizState(fallback())` 在元件已經卸載後執行。
+         */
+        if (err?.name === 'AbortError') return;
         if (!cancelled) setQuizState(fallback());
       }
     })();
 
     return () => {
       cancelled = true;
+      /**
+       * ★ 2026-12-02（AC-7）：把還在飛的請求真的停掉。
+       *   只設 `cancelled = true` 的話，請求會跑完、AI 也真的生成題目，
+       *   我們只是把結果丟掉 —— 額度照樣被燒，而且手機的無線電多亮一段時間。
+       */
+      controller.abort();
+      if (abortRef.current === controller) abortRef.current = null;
     };
   }, [labelKeys, analysisMode, profileId, language, bankTick, result]);
 
@@ -275,17 +339,36 @@ export const LearnFromScanCard: React.FC<LearnFromScanCardProps> = ({
                 type="button"
                 id="learn-card-listen"
                 onClick={() => {
+                  /**
+                   * ★ 2026-12-02（AC-7）：已經在念 → 這一按就是「停止」。
+                   *   舊版不管狀態一律 `stopSpeech()` 再重新送出，
+                   *   連按兩下等於「切掉重念」，永遠聽不到完整的句子。
+                   */
+                  if (listening) {
+                    stopSpeech();
+                    setListening(false);
+                    return;
+                  }
                   stopSpeech();
-                  speakText(knowledgeCard.voiceScript, {
+                  const started = speakText(knowledgeCard.voiceScript, {
                     rate: 0.88,
                     preferLanguage: ttsLanguageFor(language),
+                    onEnd: () => setListening(false),
+                    onError: () => setListening(false),
+                    /**
+                     * ⚠️ `onSilent` 只收回 UI，不顯示錯誤。
+                     *    那是「送出去了、沒報錯、但沒有聲音」的模糊地帶
+                     *    （見 tts.ts 的 'silent' 說明），對使用者多說無益。
+                     */
+                    onSilent: () => setListening(false),
                   });
+                  setListening(started);
                 }}
                 className="flex-1 min-h-[52px] px-[12px] rounded-[10px] bg-white border-2 border-[#185FA5] text-[16px] font-black cursor-pointer active:scale-95 flex items-center justify-center gap-[6px]"
                 style={{ color: TONES.action.text }}
               >
-                <Volume2 className="w-[22px] h-[22px] shrink-0" />
-                {t('classroom.listen')}
+                <Volume2 className="w-[22px] h-[22px] shrink-0" aria-hidden="true" />
+                {listening ? t('classroom.stopReading') : t('classroom.listen')}
               </button>
               <button
                 type="button"

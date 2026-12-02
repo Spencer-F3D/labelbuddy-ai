@@ -273,6 +273,118 @@ export function unitName(unit: string, language: Language): string {
   return UNIT_EN[unit] ?? unit;
 }
 
+/**
+ * 中文數字 → 阿拉伯數字。只處理「份量說明」會用到的個位數與十位數。
+ */
+const CN_DIGITS: Record<string, number> = {
+  一: 1, 二: 2, 兩: 2, 两: 2, 三: 3, 四: 4, 五: 5,
+  六: 6, 七: 7, 八: 8, 九: 9, 十: 10,
+};
+
+/** 把「三」「十二」這種中文數字轉成數字；認不得就回 null。 */
+function cnNumeralToNumber(text: string): number | null {
+  if (/^\d+(\.\d+)?$/.test(text)) return Number(text);
+  if (text === '十') return 10;
+  if (text.startsWith('十')) {
+    const rest = CN_DIGITS[text.slice(1)];
+    return rest ? 10 + rest : null;
+  }
+  if (text.length === 2 && text[1] === '十') {
+    const head = CN_DIGITS[text[0]];
+    return head ? head * 10 : null;
+  }
+  return text.length === 1 && CN_DIGITS[text] ? CN_DIGITS[text] : null;
+}
+
+/** 計量單位 → 英文。順序在正則裡已由長到短排好（公克先於克）。 */
+const MEASURE_EN: Record<string, string> = {
+  毫克: 'mg',
+  毫升: 'ml',
+  公克: 'g',
+  公斤: 'kg',
+  大卡: 'kcal',
+  克: 'g',
+};
+
+/** 計數詞 → 英文（可數單位，需要複數）。 */
+const COUNTER_EN: Record<string, string> = {
+  份: 'serving',
+  包: 'pack',
+  片: 'slice',
+  顆: 'piece',
+  粒: 'piece',
+  杯: 'cup',
+};
+
+/**
+ * ★ 2026-12-02（AC-7 / BS-10）：把標籤抄下來的「份量說明」在地化。
+ *
+ * 【問題】
+ *   `basis_note` 是**模型照抄標籤**的自由文字（見 server/core.ts:1166
+ *   「標籤有寫份量時照抄，例如 "30 公克"」）。它不像 `fact.unit` 只有幾個
+ *   固定值，所以沒有現成的對照表可用。結果是 `NutrientFactBars` 把它
+ *   直接接在英文句尾：
+ *
+ *       每份（30 公克）        ← 中文介面，正確
+ *       Per serving（30 公克）  ← 英文介面，中英夾雜
+ *
+ *   而且**不會報錯**：句子讀起來只是「有點怪」，不會有人回報。
+ *
+ * 【做法：逐詞換算，換不乾淨就整串不顯示】
+ *   只處理「數字 + 單位」與「數字 + 計數詞」這兩種**有結構**的片段：
+ *       30 公克 → 30 g      一包 → 1 pack      每份 → per serving
+ *   刻意不做句型重組或機器翻譯 —— 那類做法在奇怪標籤上會**講錯份量**，
+ *   比中英夾雜嚴重得多。
+ *
+ *   ⚠️ 換完若還留著中文（例如「約莫手掌大」），**整串丟掉回空字串**。
+ *      理由是半翻譯的句子更糟：`一serving` 這種輸出比不顯示更難懂，
+ *      而且會直接違反「英文介面不得出現中文」這條紅線。
+ *      上層看到空字串就只顯示「Per serving」，資訊少一點但不會說錯話。
+ */
+export function basisNoteName(note: string, language: Language): string {
+  if (language !== 'en' || !note) return note;
+  let out = note.trim();
+
+  // ① 「每份 / 每包 / 每片」先處理，否則會被 ② 的數字規則吃成「每1 serving」
+  out = out.replace(/每\s*(份|包|片|顆|粒|杯)/g, (_m, counter: string) => `per ${COUNTER_EN[counter]}`);
+
+  // ② 數字 + 計量單位（公克要排在克前面，否則「公克」會被「克」先吃掉）
+  out = out.replace(
+    /(\d+(?:\.\d+)?|[一二兩两三四五六七八九十]{1,2})\s*(毫克|毫升|公克|公斤|大卡|克)/g,
+    (_m, num: string, unit: string) => {
+      const value = cnNumeralToNumber(num);
+      return value === null ? _m : `${value} ${MEASURE_EN[unit]}`;
+    }
+  );
+
+  // ③ 數字 + 計數詞
+  out = out.replace(
+    /(\d+(?:\.\d+)?|[一二兩两三四五六七八九十]{1,2})\s*(份|包|片|顆|粒|杯)/g,
+    (_m, num: string, counter: string) => {
+      const value = cnNumeralToNumber(num);
+      if (value === null) return _m;
+      const word = COUNTER_EN[counter];
+      return `${value} ${value === 1 ? word : `${word}s`}`;
+    }
+  );
+
+  // ④ 全形括號 → 半形（標籤常寫「1 包（30 公克）」，單位換完後括號會原樣
+  //    留在英文字串裡，變成 `1 pack（30 g）`。全形括號是 U+FF08 / U+FF09，
+  //    不在 ⑤ 的 CJK 範圍內，所以**不會**被 ⑤ 攔下來，必須在這裡主動換掉，
+  //    否則英文介面就會留下中文字形。）
+  //    另外全形括號本身帶有字側空白，換成半形 `(` `)` 後要補上對應空格，
+  //    否則會黏成 `1 pack(30 g)`。補多了沒關係，⑥ 會把連續空白收乾淨。
+  out = out.replace(/（/g, ' (').replace(/）/g, ') ');
+
+  // ⑤ 還留著中文 → 整串丟掉（見上方說明）
+  if (/[\u4e00-\u9fff]/.test(out)) {
+    return '';
+  }
+
+  // ⑥ 收尾：多餘空白、純數字結尾的殘留
+  return out.replace(/\s+/g, ' ').trim();
+}
+
 /** 取身分名稱。 */
 export function profileName(profileId: string, fallback: string, language: Language): string {
   if (language !== 'en') return fallback;

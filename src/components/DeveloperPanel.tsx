@@ -29,7 +29,7 @@
  * ============================================================================
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, RefreshCw, Cpu, Server, Activity, Smartphone, Globe } from 'lucide-react';
 import { apiUrl } from '../utils/apiBase';
 import { useI18n } from '../i18n/I18nContext';
@@ -147,6 +147,25 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
    */
   const isLocalOnly = context.analysisMode === 'local_only';
 
+  /**
+   * ★ 2026-12-02（AC-7）：面板被關掉／元件卸載時，請求要停。
+   *
+   * 這個面板的 `load()` 會打 `/api/ai-status`，而它可能很慢
+   * （Worker 冷啟動、供應商探測）。使用者在等待時按 X 關閉面板，
+   * 請求照樣回來 `setStatus` / `setFetchedAt` 對已卸載的元件。
+   */
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
+
   const load = async () => {
     if (isLocalOnly) {
       setStatus(null);
@@ -156,15 +175,46 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
     }
     setLoading(true);
     setFailed(false);
+    /** 手動「重新整理」連按兩次時，先收掉前一個，避免兩份結果互相比賽 */
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      const res = await fetch(apiUrl('/api/ai-status'));
-      const json = (await res.json()) as AiStatus;
-      setStatus(json);
+      const res = await fetch(apiUrl('/api/ai-status'), { signal: controller.signal });
+      /**
+       * ★★ 2026-12-02（AC-7）：先看 `res.ok`。
+       *
+       * 【原本的 bug】
+       *   舊版直接 `await res.json()` 然後 `setStatus(json)` —— **完全不看狀態碼**。
+       *   `/api/ai-status` 失敗時回的是 `{error, message}`（本專案所有錯誤都是這個形狀），
+       *   那也是一個合法的 JSON 物件，於是被當成「AI 狀態」原樣顯示：
+       *   面板上出現一整排「—」，看起來像「供應商全掛了」，
+       *   而真正的原因（例如 404 打錯路徑、500 內部錯誤）反而看不到。
+       *   若平台回的是 HTML 錯誤頁，`res.json()` 會拋，`failed` 才會變 true ——
+       *   也就是說**同一個故障，回 JSON 時靜默、回 HTML 時才報錯**。
+       *
+       * 【為什麼這裡不顯示「失敗原因」給使用者看】
+       *   這是開發者面板，但使用者也可能點進來（連點 7 下標題）。
+       *   顯示 `HTTP 500` 這種字對他們沒有意義，所以仍然只顯示既有的
+       *   「無法取得」文案；技術細節留在 console。
+       */
+      const json: any = await res.json().catch(() => ({}));
+      if (!mountedRef.current) return;
+      if (!res.ok) {
+        console.warn('[LabelBuddy AI] ai-status 失敗', res.status, json?.error);
+        setFailed(true);
+        return;
+      }
+      setStatus(json as AiStatus);
       setFetchedAt(new Date().toLocaleTimeString());
-    } catch {
+    } catch (err: any) {
+      /** AbortError 是我們自己取消的，不是失敗 —— 不要顯示紅字 */
+      if (err?.name === 'AbortError') return;
+      if (!mountedRef.current) return;
       setFailed(true);
     } finally {
-      setLoading(false);
+      if (abortRef.current === controller) abortRef.current = null;
+      if (mountedRef.current) setLoading(false);
     }
   };
 

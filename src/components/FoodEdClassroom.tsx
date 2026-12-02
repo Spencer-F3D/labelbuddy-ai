@@ -106,6 +106,23 @@ function KnowledgeCardView({
   const [expanded, setExpanded] = useState(false);
   const [speaking, setSpeaking] = useState(false);
 
+  /**
+   * ★★ 2026-12-02（AC-7）：語音按鈕的「按下去就回不來」。
+   *
+   * 【原本的 bug（兩個，疊加起來才致命）】
+   *   1. `speakText()` **回傳 boolean**，`false` 代表「根本沒送出」
+   *      （使用者關了語音、空字、瀏覽器沒有 Web Speech API）。
+   *      舊版不看回傳值，一律 `setSpeaking(true)` —— 按鈕立刻變成「停止」
+   *      的樣式，而實際上一個字都沒唸。
+   *   2. 只有 `onEnd`，沒有 `onError` / `onSilent`。
+   *      真出錯或靜音時 `onEnd` 永遠不來，`speaking` 就**永久停在 true**，
+   *      這顆按鈕從此只能「停止」，再按也不會唸 —— 要重整頁面才會好。
+   *
+   * 【為什麼 `onSilent` 要跟 `onError` 分開處理】
+   *   Web Speech 的「靜音」大多只是**網路語音還沒抓好**（慢，但會出聲），
+   *   見 `src/utils/tts.ts` 的說明。所以這裡只把 UI 收回「可按」，
+   *   不顯示錯誤訊息 —— 讓長者可以再按一次，而不是被告知「壞了」。
+   */
   const handleSpeak = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (speaking) {
@@ -113,13 +130,16 @@ function KnowledgeCardView({
       setSpeaking(false);
       return;
     }
-    speakText(card.voiceScript, {
+    const started = speakText(card.voiceScript, {
       // 中文一律粵語、英文用英文語音。判斷集中在 ttsLanguageFor()，
       // 避免像 2026-10-01 那樣「只改了部分呼叫端」而靜默講成國語。
       preferLanguage: ttsLanguageFor(language),
       onEnd: () => setSpeaking(false),
+      onError: () => setSpeaking(false),
+      onSilent: () => setSpeaking(false),
     });
-    setSpeaking(true);
+    /** 沒送出就不要把按鈕切成「停止」—— 那會讓畫面與事實相反。 */
+    setSpeaking(started);
   };
 
   return (

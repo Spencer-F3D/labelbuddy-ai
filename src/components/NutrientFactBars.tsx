@@ -27,7 +27,7 @@ import type { TranslationKey } from '../i18n/translations';
 // 難字簡化（2026-09-30）：`fact.name` 是 canonical（鈉／膳食纖維…），
 // ⚠️ **必須經過 nutrientName() 才會變成「鹽分／纖維」** ——
 //    一開始漏了這一步，長條圖照樣顯示「鈉」，而且不會報錯（畫面看起來很正常）。
-import { nutrientName, unitName } from '../data/bilingual';
+import { basisNoteName, nutrientName, unitName } from '../data/bilingual';
 
 /**
  * 依「方向」決定這一列的色調。
@@ -95,8 +95,19 @@ function factDetail(
                 //    我們只是沒去看。要說「基準未確認」。
                 'nutrient.basisNotConfirmed';
     const base = t(key);
-    // 標籤有寫份量時補上，例如「每份（30 公克）」
-    return fact.basis === 'per_serving' && fact.basisNote ? `${base}（${fact.basisNote}）` : base;
+    /**
+     * ★ 2026-12-02（AC-7 / BS-10）：`basisNote` 也要過 `basisNoteName()`。
+     *
+     * `basisNote` 是**模型照抄標籤**的中文自由文字（「30 公克」），
+     * 直接接在英文句尾會變成 `Per serving（30 公克）` —— 中英夾雜、
+     * 而且不會報錯，只是看起來「有點怪」，所以從來沒被回報。
+     *
+     * ⚠️ 同一類 bug 在這個檔案已經發生過一次（`unitName()` 沒被呼叫，
+     *    見上面 :63-70 的註解）。差別是那次有現成對照表，這次要新寫一個
+     *    `basisNoteName()`（它只換單位詞，不重組句子）。
+     */
+    const note = fact.basisNote ? basisNoteName(fact.basisNote, language) : '';
+    return fact.basis === 'per_serving' && note ? `${base}（${note}）` : base;
   })();
 
   const amount = t('nutrient.amount', { basis: basisText, value: fact.value, unit });
