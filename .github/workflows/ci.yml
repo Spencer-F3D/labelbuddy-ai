@@ -1,0 +1,161 @@
+# ============================================================================
+# 持續整合（AC-4）
+# ============================================================================
+#
+# 【為什麼要有這個檔案】
+#   在這之前，整個專案**沒有任何自動化的遠端檢查** ——
+#   `verify:all` 只存在於「人記得跑」的那一刻。忘了跑就直接 push，
+#   GitHub 上就多一個看起來很正常的 commit，而型別錯誤、測試失敗、
+#   版本號不一致全都不會被任何人發現。
+#
+#   本機的閘門（`npm run ship`）擋的是「部署」，擋不到「push」。
+#   這個 workflow 補的就是那一格。
+#
+# 【為什麼分成 jobs 而不是一個大 job】
+#   `verify:all` 裡有一半是「原始碼層級」的斷言（i18n 漏字、提示詞隱私、
+#   題庫完整性……），它們彼此獨立，卻被綁在同一條 shell 的 `&&` 鏈裡：
+#   第一個失敗就看不到後面 14 關的結果，得修一關、推一次、等一輪。
+#   這裡拆成「型別／測試／靜態檢查」三塊並行，一次就看到全部紅燈。
+#   但**保留 verify:all 當最終權威**：拆分只是為了回饋速度，
+#   通過與否仍以 `npm run verify:all` 為準（避免兩份清單漂移）。
+# ============================================================================
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# 同一分支連續推送時，取消舊的執行 —— 舊的結果對「現在能不能合併」沒有意義，
+# 而且會佔掉 runner 名額。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ── 型別檢查 ──────────────────────────────────────────────
+  lint:
+    name: 型別（tsc --noEmit）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # `npm ci` 而非 `npm install`：CI 要的是「可重現」，
+      # 而不是「幫我更新 lockfile」。lockfile 有問題就該紅燈。
+      - run: npm ci
+      - run: npm run lint
+
+  # ── 單元測試 ──────────────────────────────────────────────
+  test:
+    name: 單元測試（vitest）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test
+
+  # ── 靜態檢查（13 支，不含 lint/test）────────────────────────
+  static:
+    name: 靜態檢查（13 支）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # 逐支跑、逐支回報 —— 用 `;` 而不是 `&&`，讓一次執行看到所有失敗。
+      # 最後再用 `exit 1` 讓 job 紅燈。
+      - name: 執行全部靜態檢查
+        shell: bash
+        run: |
+          set -o pipefail
+          failed=0
+          run_check() {
+            echo "::group::$1"
+            if npm run "$1"; then
+              echo "✅ $1"
+            else
+              echo "::error title=$1::檢查未通過"
+              failed=$((failed+1))
+            fi
+            echo "::endgroup::"
+          }
+          run_check verify:conditions
+          run_check check:i18n
+          run_check check:joins
+          run_check check:cache
+          run_check check:diet
+          run_check check:mode
+          run_check check:lookup
+          run_check check:quiz
+          run_check check:learn
+          run_check check:privacy
+          run_check check:bank
+          run_check check:parity
+          run_check check:version
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::$failed 支靜態檢查未通過"
+            exit 1
+          fi
+
+  # ── 最終權威：verify:all 必須整條通過 ──────────────────────
+  verify-all:
+    name: verify:all（權威）
+    runs-on: ubuntu-latest
+    needs: [lint, test, static]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run verify:all
+
+  # ── 發布一致性（只在 main）────────────────────────────────
+  #
+  # 【為什麼只在 push 到 main 才跑】
+  #   `check:consistency` 比對的是「本機 dist／線上 Worker／APK」三個**產物**。
+  #   PR 分支上根本沒有那些產物（也沒打算有），所以它必然失敗 ——
+  #   一個在 PR 永遠紅的檢查，很快就會被所有人忽略。
+  #   它的正確歸屬是「發布後驗證」，也就是 push 到 main 之後。
+  #
+  # 【為什麼用 --ci】
+  #   runner 上沒有 dist/ 也沒有 APK（都不進版控）。硬跑會得到 8 項
+  #   「產物不存在」的失敗 —— 那不是不一致，是這個環境看不到。
+  #   `--ci` 只判定**在 runner 上真的能判斷**的項目（原始碼狀態 ＋ 線上 Worker），
+  #   其餘明確標成 ⏭️ 不適用（不算通過）。這樣這個 job 才活得到明天。
+  #
+  # 【為什麼還要 --strict-commit】
+  #   main 上的 commit 就是「已發布的版本」。建置指紋裡的 commit 與 HEAD 不同
+  #   ＝有人推了程式碼但沒重新 ship ＝線上跑的不是最新 main。那是真的不一致。
+  consistency:
+    name: 發布一致性（線上 vs main）
+    runs-on: ubuntu-latest
+    needs: [verify-all]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # tag 需要完整歷史才看得到（check-version.ts 的第 7 類檢查會用到）
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check:consistency -- --ci --strict-commit

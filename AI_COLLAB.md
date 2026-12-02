@@ -169,7 +169,7 @@ npm run ship                   # 或雙擊「一鍵同步.bat」
 
 ## 2. 目前狀態（**每次改完請更新這一節**）
 
-- 最後更新：2026-12-02 01:58（版本 V1.0.1：AC-4 CI 與發布閘門；workflow 檔待授權）
+- 最後更新：2026-12-02 11:09（版本 V1.0.1：AC-4 CI 已推上並生效）
 - 最新 commit：見 `git log -1`
 - ★ **2026-12-01 新增**：**單元測試框架（vitest）**。在這之前專案只有「型別檢查 ＋ 33 支專用腳本」，
   沒辦法測「一個純函式餵某個輸入會回什麼」。新增 `vitest.config.ts`、`npm run test` / `test:watch`，
@@ -1440,7 +1440,7 @@ return `<<<${tag}_BEGIN>>>\n${text}\n<<<${tag}_END>>>`;
 - `check-consistency.ts`：新增 `readWorktreeStatus()` 真的跑 `git status --porcelain`；讀不到時印「無法判斷」而**不是**當成乾淨。
 - `ship-all.mjs`：第 1 步改為直接 `node <npm-cli.js> run verify:all`（連 tsc／vitest 一起收掉，因為 `verify:all` 已含 lint + test —— 跑兩次只是讓同一件事有兩個真相）。`--skip-checks` 保留但輸出明確標成「不是正式發布」。第 6 步預設帶 `--strict-commit`（可用 `--no-strict-commit` 關掉）。
 - 新增 `.github/workflows/ci.yml`：PR 跑**三個並行 job**（型別／單元測試／13 支靜態檢查，後者逐支回報不中斷）＋ `verify:all` 當最終權威；push 到 main 再加 `check:consistency --ci --strict-commit`。
-  - ⚠️ **這份 workflow 檔還沒推上 GitHub。** `git push` 被擋：`refusing to allow an OAuth App to create or update workflow .github/workflows/ci.yml without 'workflow' scope`。本機 gh token 只有 `gist / read:org / repo`。內容已通過 YAML 解析驗證（jobs 鏈正確），暫存 repo 外 `.ac4-pending/ci.yml`；補授權後 `cp` 回原位再推。**在補上之前，第 4 項「沒有 CI」實質上仍未解決** —— 已完成的只有 `--ci` / `--strict-commit` 這套判定機制。
+  - 首次推送被擋：`refusing to allow an OAuth App to create or update workflow .github/workflows/ci.yml without 'workflow' scope`（本機 gh token 只有 `gist / read:org / repo`）。GitHub 禁止任何 token 建立／修改 `.github/workflows/` 下的檔案 —— 那些檔案能跑任意命令、能碰倉庫密鑰，所以有 `repo` 寫權限也一樣擋。**已於 2026-12-02 以 `gh auth refresh -h github.com -s workflow` + device flow 補上並推送，第 4 項（沒有 CI）已實質解決。**
 - 新增 `scripts/verify-e2e.mjs`（`npm run verify:e2e`）：收編六支瀏覽器檢查，自己起 dev server（3311，避開日常 3000）、跑完自己關、找不到瀏覽器就**直接失敗**。
 - `worker.ts` 更正註解並寫明「目前沒有任何一層在硬性守每日額度」（詳見 AC-5）。
 

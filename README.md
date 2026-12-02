@@ -229,13 +229,12 @@ npm run start   # node dist/server.cjs（提供 dist 靜態檔 + /api/*）
 | PR → main | 型別／單元測試／13 支靜態檢查（三塊並行，最後再跑 `verify:all` 當最終權威） |
 | push → main | 上述全部 ＋ `check:consistency -- --ci --strict-commit`（線上 Worker 是否等於此刻的 main） |
 
-> ⚠️ **這份 workflow 目前還沒推上 GitHub。** 2026-12-01 推送 AC-4 時被 GitHub 擋下：
+> **推送歷程（留著是因為它會再發生）**：第一次推這個檔案被 GitHub 擋下 ——
 > `refusing to allow an OAuth App to create or update workflow .github/workflows/ci.yml without 'workflow' scope`。
-> 本機 gh token 只有 `gist / read:org / repo`，缺 `workflow`。檔案內容已寫好並通過 YAML 解析驗證，
-> 暫存在 repo 外的 `.ac4-pending/ci.yml`；補上授權後 `cp` 回 `.github/workflows/` 再推即可。
-> 授權方式（擇一）：`gh auth refresh -h github.com -s workflow` 走 device flow，或換成含 `workflow` scope 的 PAT。
-> **在它補上之前，「遠端自動檢查」這件事實際上仍然是零** —— 下面的 `--ci`／`--strict-commit` 機制已完成，
-> 但只在有人手動跑 `npm run check:consistency -- --ci --strict-commit` 時才生效。
+> 原因是本機 gh token 只有 `gist / read:org / repo`。GitHub 禁止任何 token 建立或修改 `.github/workflows/` 下的檔案
+> （那些檔案能跑任意命令、能碰倉庫密鑰），所以就算有 `repo` 寫權限也一樣會被擋。
+> 解法：`gh auth refresh -h github.com -s workflow` → 到 https://github.com/login/device 輸入設備碼授權。
+> 已於 2026-12-02 完成，workflow 現已生效。
 
 - 拆成多個 job 是為了**回饋速度**（一次看到全部紅燈，而不是修一關推一次），但通過與否仍以 `npm run verify:all` 為準 —— 避免兩份清單各自漂移。
 - `--ci` 讓 `check:consistency` 只判定 runner 上真的看得到的項目（沒有 `dist/`、沒有 APK），其餘標成 ⏭️ 不適用且**不算通過**。
@@ -541,7 +540,7 @@ npm run apk    # node scripts/build-apk.mjs
 驗證＝ 型別檢查 + **單元測試** + 33 支專用腳本（golden fixture 比對 + CDP 瀏覽器巡檢）。
 
 - **`npm run verify:e2e`**（6 支瀏覽器檢查，2026-12-01 起；需要 Chrome／Edge，會自己起 dev server）：版面 360×640 → 引導流程 → CJK 字元 → 自訂慢性病 UI → 孕期關鍵字（真 API）→ TTS 失敗模式。不進 `verify:all`（CI 沒有瀏覽器），但它是唯一能抓到「渲染後才看得到」那類問題的防線。
-- **CI**（`.github/workflows/ci.yml`）：PR 跑型別／測試／靜態檢查三塊並行 ＋ `verify:all` 最終確認；push 到 main 再加 `check:consistency --ci --strict-commit`。**在這之前整個專案沒有任何遠端自動檢查** —— `verify:all` 只存在於「人記得跑」的那一刻。⚠️ workflow 檔因 gh token 缺 `workflow` scope 尚未推送（見 §6），目前仍只能手動跑。
+- **CI**（`.github/workflows/ci.yml`）：PR 跑型別／測試／靜態檢查三塊並行 ＋ `verify:all` 最終確認；push 到 main 再加 `check:consistency --ci --strict-commit`。**在這之前整個專案沒有任何遠端自動檢查** —— `verify:all` 只存在於「人記得跑」的那一刻。（2026-12-02 已推上，PR／push 會自動觸發；見 §6。）
 - **`npm run verify:all`**（15 關，2026-12-01 全綠）：`lint` → `test`（vitest，122 passed + 0 expected fail，見 §7.1）→ `verify:conditions`（病症關鍵字 ↔ 後端比對同步）→ `check:i18n`（中文漏進英文/缺鍵）→ `check:joins`（英文拼接空格）→ `check:cache`（快取鍵含身分/mode/vitals）→ `check:diet`（紀錄語言）→ `check:mode`（三模式常數一致）→ `check:lookup`（lookup 鍵）→ `check:quiz`（題庫鍵）→ `check:learn`（學堂內容映射）→ `check:privacy`（prompt 不外洩病史原文）→ `check:bank`（線上/本機題庫同步）→ `check:parity`（**後端 API ＝ 前端純函式 ＝ 重構前 golden**，32 組 fixture、18 欄位齊全、ocr_failed 不捏造、離線模組零 node 依賴）→ `check:version`（版本號單一來源：`version.properties` ↔ `package.json` ↔ `package-lock.json` ↔ gradle 不是寫死的 ↔ release tag，2026-12-01 起多了後兩項）。
 - **瀏覽器型**（dev server 在 3000 時手動跑）：`check:layout`（360×640 長者字級版面稽核）、`measure:onboarding`（引導頁 8 頁捲動提示斷言）、`check:ui`、`check:conditions-ui`、`check:tts`。
 - **`check:consistency`**：三管道指紋比對（見 §11）。
