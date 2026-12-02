@@ -212,17 +212,18 @@ npm run start   # node dist/server.cjs（提供 dist 靜態檔 + /api/*）
 **瀏覽器型驗證（要 Chrome／Edge，不進 verify:all）**
 | 指令 | 內容 |
 | --- | --- |
-| **`verify:e2e`** | **下面六支的聚合指令（2026-12-01，AC-4）：自己起 dev server、依序跑完、彙總結果** |
+| **`verify:e2e`** | **下面七支的聚合指令（2026-12-01，AC-4；2026-12-02 收入 `check:a11y`）：自己起 dev server、依序跑完、彙總結果** |
 | `check:layout` | 360×640 長者最壞字級的版面稽核（穿出/裁切/孤行/擠壓） |
 | `measure:onboarding` | 引導頁 8 頁高度與向下提示行為斷言 |
 | `check:ui` | UI CJK 檢查 |
+| `check:a11y` | 無障礙（2026-12-02，AC-6）：桌機側邊欄不被 aria-hidden、鍵盤 Tab、對話框焦點鎖／Esc／焦點歸還、tablist 方向鍵、按鈕可及名稱、reduced-motion |
 | `check:conditions-ui` | 自訂病症 UI 流程（CDP 驅動） |
 | `check:pregnancy` | 孕期關鍵字（走真的 `/api/analyze-label`） |
 | `check:tts` / `probe:tts` | TTS 診斷 / 語音探測 |
 
 - `npm run verify:e2e`（需要 Chrome／Edge；會自動起 dev server，跑完自己關）：`node scripts/verify-e2e.mjs`。
   單獨跑某幾支：`node scripts/verify-e2e.mjs --only=layout,tts`。
-  **為什麼它不進 `verify:all`**：那 15 關要能在沒有瀏覽器的 CI 上跑完；但這六支測的是「只有渲染後才看得到」的問題（字被截斷、按鈕點不到、TTS 靜默失敗），單元測試抓不到 —— 所以它必須存在，只是不該綁住每次 lint。
+  **為什麼它不進 `verify:all`**：那 15 關要能在沒有瀏覽器的 CI 上跑完；但這七支測的是「只有渲染後才看得到」的問題（字被截斷、按鈕點不到、焦點跑出對話框、TTS 靜默失敗），單元測試抓不到 —— 所以它必須存在，只是不該綁住每次 lint。
 - 找不到瀏覽器時 `verify:e2e` **直接失敗**（不跳過）：沒有瀏覽器等於沒驗證。
 
 **CI（`.github/workflows/ci.yml`，2026-12-01 撰寫）**
@@ -258,7 +259,7 @@ npm run start   # node dist/server.cjs（提供 dist 靜態檔 + /api/*）
 
 ### 7.1 單元測試（vitest）
 
-**2026-12-01 起**有單元測試框架。在這之前專案只有「型別檢查 + 32 支專用腳本」（現在是 33 支，多了 `verify-e2e.mjs`），
+**2026-12-01 起**有單元測試框架。在這之前專案只有「型別檢查 + 32 支專用腳本」（現在是 34 支，多了 `verify-e2e.mjs` 與 `check-a11y.mjs`），
 沒有辦法測「一個純函式餵某個輸入會回什麼」—— 那些腳本是比對整份產物，
 要驗一個邊界條件就得改整條管線。
 
@@ -285,8 +286,8 @@ npm run test:watch  # vitest（改檔自動重跑，開發時用）
 | `server/__tests__/promptInjection.test.ts` | **紅隊**：mock `callAiModel()` 攔下真正的 `userPrompt`，逐字驗 LABEL／INDICATORS／QUESTION 三條路徑的圍欄都沒被使用者輸入閉合、所有使用者欄位都落在圍欄內、超長欄位在 400 就被擋 |
 | `server/__tests__/numericInput.test.ts` | `parseFiniteNumber()`：`null`／`''`／純空白／`true`／物件全都不算數字（`Number()` 會把它們變成 0 或 1）、`'158mmHg'`／`'1,200'`／`'0x10'` 不猜、`vitalsCacheFingerprint()` 的穩定性與正規化 |
 | `server/__tests__/numericValidation.test.ts` | **handler 層**：空值／布林值在 `analyze-indicators`、`analyze-label`、問答、出題四個端點都回 400；`vitals` 不同 → 快取鍵不同、`vitals` 有無 → 不同鍵、`"158"` ≡ `158` |
-| `dailyQuota.test.ts` | 每日硬上限：跨日歸零、後端壞掉不讓服務掛掉、`AI_DAILY_HARD_CAP=0` 在正式被拒 |
-| `workerRouting.test.ts` | Worker 的 `/api/*` 未知路徑回 JSON 404、方法錯回 405、不誤攔 `/api/health` |
+| `server/__tests__/dailyQuota.test.ts` | 每日硬上限：跨日歸零、後端壞掉不讓服務掛掉、`AI_DAILY_HARD_CAP=0` 在正式被拒 |
+| `server/__tests__/workerRouting.test.ts` | Worker 的 `/api/*` 未知路徑回 JSON 404、方法錯回 405、不誤攔 `/api/health` |
 
 **`it.fails` 的用法（重要）**
 
@@ -346,9 +347,9 @@ npm run test:watch  # vitest（改檔自動重跑，開發時用）
 
 ```
 labelbuddy-ai/
-├─ server.ts                 266 行  本機 Express 轉接層（tsx 直接跑）
-├─ worker.ts                 243 行  Cloudflare Workers 轉接層
-├─ server/                   17 檔，7645 行
+├─ server.ts                 364 行  本機 Express 轉接層（tsx 直接跑）
+├─ worker.ts                 367 行  Cloudflare Workers 轉接層
+├─ server/                   19 檔，8383 行
 │  ├─ core.ts               1655 行  快取/輪替/模型鏈/翻繁/後處理/normalize
 │  ├─ handlers.ts           1547 行  9 個 API handler
 │  ├─ smartNutritionAnalyzer.ts  773 行  本機（離線）營養引擎：18+ 病症提醒、紅黃綠文案
@@ -368,20 +369,20 @@ labelbuddy-ai/
 │  ├─ numericInput.ts        110 行  數值解析（空值不當 0）+ vitals 快取指紋
 │  ├─ quizPrompt.ts           97 行  出題提示詞
 │  ├─ conditionConstraint.ts  65 行  慢性病 → 成分限制
-├─ src/                      48 檔
-│  ├─ App.tsx               4555 行  七分頁骨架 + 桌機 grid 版面
+├─ src/                      49 檔
+│  ├─ App.tsx               4677 行  七分頁骨架 + 桌機 grid 版面
 │  ├─ theme.ts               324 行  Token：TONES/TYPE/WEIGHT/BORDER/SPACE/TOUCH/RADIUS/CARD_BASE…
 │  ├─ index.css                       :root font-size 20px + data-density 三級字級覆寫
-│  ├─ components/            18 檔 6355 行（FitnessZone 934 / OnboardingFlow 916 / DietHealthHistory 805 / FoodEdClassroom 687 / HealthQASection 331 / …）
+│  ├─ components/            18 檔 6702 行（FitnessZone 934 / OnboardingFlow 916 / DietHealthHistory 805 / FoodEdClassroom 687 / HealthQASection 331 / …）
 │  ├─ data/                  14 檔  analysisModes、conditions(25)、learnerProfiles(8)、quizBank、bilingual…
 │  ├─ i18n/                  translations.ts 1706 行 + I18nContext（zh-TW / en）
 │  ├─ ocr/ocrBrowser.ts      496 行  瀏覽器 OCR
-│  ├─ utils/                 apiBase、tts(817 行)、ttsSettings、fontScale、speechInput(129 行)、imageCompression、labelLanguage、learnFromScan
+│  ├─ utils/                 apiBase、tts(817 行)、ttsSettings、fontScale、speechInput(129 行)、imageCompression、labelLanguage、learnFromScan、focusTrap(232 行，對話框焦點鎖 + useMediaQuery)
 ├─ scripts/                  36 支   驗證、發布、APK、CDP 巡檢
 ├─ android/                  Capacitor Android 專案（compileSdkVersion 36）
 ├─ public/tesseract-core/    OCR 資產（gitignore，predev/prebuild 自動複製）
 ├─ docs/專案交接文件.md        730 行  詳細交接（部分內容較舊，以本 README 為準）
-├─ AI_COLLAB.md              1237 行 多 AI 協作板（§4 訊息板只追加不覆寫）
+├─ AI_COLLAB.md              1658 行 多 AI 協作板（§4 訊息板只追加不覆寫）
 └─ wrangler.toml             name=app、main=worker.ts、[assets] directory=./dist、run_worker_first=["/api/*"]
 ```
 
@@ -532,6 +533,34 @@ npm run apk    # node scripts/build-apk.mjs
 
 引導流程（`OnboardingFlow.tsx` 893 行 + `OnboardingLanguageStep.tsx`）在桌機以 560px 置中卡片呈現；捲動提示是**佔位的底部提示條**（flex 一列），不會浮壓內容。
 
+### 13.1 無障礙（2026-12-02，AC-6）
+
+**Drawer 兼任兩種版面，`aria-hidden` 必須跟著版面走。**
+側邊欄 DOM 在手機是「抽屜」（關著時不該被讀到），在桌機是「常駐導覽」（永遠該被讀到）。
+`aria-hidden={!isMenuOpen && !isDesktopNav}` —— 少了 `isDesktopNav` 這一半，
+桌機上整個導覽列對螢幕閱讀器與鍵盤就是消失的（畫面上完全正常，所以肉眼驗不出來）。
+判準來自 `useMediaQuery('(min-width: 520px)')`，與 Tailwind 的 `min-[520px]` 同一個斷點。
+
+**對話框的焦點鎖一律用 `useDialogFocusTrap`，不要各寫一份。**
+5 個對話框（自填病症、清除所有資料、開發者面板、健康概況匯出、資料遷移提示）共用
+`src/utils/focusTrap.ts`，行為一致：開場聚焦 `[data-autofocus]`、Tab/Shift+Tab 在框內循環、
+Esc 關閉（**跳過 IME 組字** `event.isComposing`）、關閉後把焦點還回去。
+`aria-modal="true"` 只是宣告，不會自己實作焦點鎖 —— 屬性在不等於行為對。
+
+**破壞性對話框的兩個刻意不對稱**（清除所有資料）：
+Esc 一律當「取消」；不標 `data-autofocus`（第一個可聚焦元素剛好是「取消」是版面巧合，不該是預設）。
+
+**`prefers-reduced-motion` 全域壓縮，但保留載入指示器。**
+`index.css` 把 `animation-duration`／`transition-duration` 壓到 0.01ms，
+**`.animate-spin` 例外維持 1.5s infinite** —— 載入指示器是狀態不是裝飾，凍結會讓人以為 App 卡住。
+
+**食育學堂分頁是真 tablist**：`role="tablist"` / `role="tab"` / `aria-selected` /
+`aria-controls` + roving tabindex（只有選中那個 `tabIndex=0`）+ 方向鍵／Home／End。
+
+用 `npm run check:a11y` 驗（11 項，需 dev server），已納入 `verify:e2e`。
+**這支不是靜態掃描**：它真的按 Tab、真的按 Esc、真的在 1440×900 下讀 `aria-hidden`——
+這次修的全部是「屬性在、行為不對」的類型，靜態掃描一個都抓不到。
+
 ---
 
 ## 14. 改動前必讀的不變式
@@ -553,12 +582,12 @@ npm run apk    # node scripts/build-apk.mjs
 
 ## 15. 驗證體系
 
-驗證＝ 型別檢查 + **單元測試** + 33 支專用腳本（golden fixture 比對 + CDP 瀏覽器巡檢）。
+驗證＝ 型別檢查 + **單元測試** + 34 支專用腳本（golden fixture 比對 + CDP 瀏覽器巡檢）。
 
-- **`npm run verify:e2e`**（6 支瀏覽器檢查，2026-12-01 起；需要 Chrome／Edge，會自己起 dev server）：版面 360×640 → 引導流程 → CJK 字元 → 自訂慢性病 UI → 孕期關鍵字（真 API）→ TTS 失敗模式。不進 `verify:all`（CI 沒有瀏覽器），但它是唯一能抓到「渲染後才看得到」那類問題的防線。
+- **`npm run verify:e2e`**（7 支瀏覽器檢查，2026-12-01 起；需要 Chrome／Edge，會自己起 dev server）：版面 360×640 → 引導流程 → CJK 字元 → 自訂慢性病 UI → 孕期關鍵字（真 API）→ **無障礙（2026-12-02）** → TTS 失敗模式。不進 `verify:all`（CI 沒有瀏覽器），但它是唯一能抓到「渲染後才看得到」那類問題的防線。
 - **CI**（`.github/workflows/ci.yml`）：PR 跑型別／測試／靜態檢查三塊並行 ＋ `verify:all` 最終確認；push 到 main 再加 `check:consistency --ci`。**在這之前整個專案沒有任何遠端自動檢查** —— `verify:all` 只存在於「人記得跑」的那一刻。（2026-12-02 已推上，PR／push 會自動觸發；見 §6。）
 - **`npm run verify:all`**（15 關，2026-12-01 全綠）：`lint` → `test`（vitest，154 passed + 0 expected fail，見 §7.1）→ `verify:conditions`（病症關鍵字 ↔ 後端比對同步）→ `check:i18n`（中文漏進英文/缺鍵）→ `check:joins`（英文拼接空格）→ `check:cache`（快取鍵含身分/mode/vitals）→ `check:diet`（紀錄語言）→ `check:mode`（三模式常數一致）→ `check:lookup`（lookup 鍵）→ `check:quiz`（題庫鍵）→ `check:learn`（學堂內容映射）→ `check:privacy`（prompt 不外洩病史原文）→ `check:bank`（線上/本機題庫同步）→ `check:parity`（**後端 API ＝ 前端純函式 ＝ 重構前 golden**，32 組 fixture、18 欄位齊全、ocr_failed 不捏造、離線模組零 node 依賴）→ `check:version`（版本號單一來源：`version.properties` ↔ `package.json` ↔ `package-lock.json` ↔ gradle 不是寫死的 ↔ release tag，2026-12-01 起多了後兩項）。
-- **瀏覽器型**（dev server 在 3000 時手動跑）：`check:layout`（360×640 長者字級版面稽核）、`measure:onboarding`（引導頁 8 頁捲動提示斷言）、`check:ui`、`check:conditions-ui`、`check:tts`。
+- **瀏覽器型**（dev server 在 3000 時手動跑）：`check:layout`（360×640 長者字級版面稽核）、`measure:onboarding`（引導頁 8 頁捲動提示斷言）、`check:ui`、`check:conditions-ui`、`check:a11y`（2026-12-02，AC-6）、`check:tts`。
 - **`check:consistency`**：三管道指紋比對（見 §11）。
 - 基線參考：360×640 `check:layout` 目前僅剩 4 筆「孤行」警告，來源是**雲端 AI 生成的文案**（`label_reading_tip`/`alternative_advice` 在 19px/286px 框的固有現象），非硬編碼缺陷，屬已知非阻塞項。
 
@@ -568,7 +597,7 @@ npm run apk    # node scripts/build-apk.mjs
 
 誠實清單（2026-12-01 更新）：
 
-- **有單元測試了**（2026-12-01 起，vitest，見 §7.1）：5 個檔、122 條。在那之前確實完全沒有 —— 這條清單原本寫的「無單元測試」在導入當天就過期了，屬於文件漂移，已於 AC-3 修正。
+- **有單元測試了**（2026-12-01 起，vitest，見 §7.1）：7 個檔、154 條。在那之前確實完全沒有 —— 這條清單原本寫的「無單元測試」在導入當天就過期了，屬於文件漂移，已於 AC-3 修正。
 - **快取是記憶體版**：重啟即清；沒有 KV 持久化分析快取。
 - **端點速率限制（2026-11-28 已加；每日硬上限 2026-12-02 補上）**：per-IP 滑動視窗限流（見 §安全節）。原本的缺口寫「限流狀態在記憶體，Worker isolate 重啟會重置 —— 粗閘夠用，守額度靠每日上限」，但那句話有一半是錯的：**每日上限當時並不存在**（`DAILY_QUOTA` 只是輪替權重），所以 isolate 一輪替就真的完全沒有上限。現在 `server/dailyQuota.ts` 補上全域每日計數（Worker 用 `AI_QUOTA` KV、本機用檔案），per-IP 限流的位置因此回到它該有的樣子：只擋猛按的人。`RATE_LIMIT_MAX=0`／`AI_DAILY_HARD_CAP=0` **都只在 `NODE_ENV=test` 有效**，正式環境設定 0 會被忽略並警告（不讓一個打錯的環境變數靜默關掉整道護欄）。
 - **語音輸入（2026-11-28 已實作，限定條件）**：健康問答有「用說的」按鈕（`src/utils/speechInput.ts`，Web Speech Recognition，單句模式、不自動送出）。只在 Chrome／Edge 等支援的瀏覽器顯示 —— Firefox、桌機 Safari、**Android WebView（APK）不支援**；「只在本機」模式隱藏（Chrome 語音辨識會把音訊送 Google 伺服器，與零網路承諾衝突）。TTS（朗讀）不受影響，全平台可用。
@@ -579,6 +608,7 @@ npm run apk    # node scripts/build-apk.mjs
 - 指標分析（`analyze-indicators`）回應的部分欄位 UI 呈現仍簡化。
 - 引導頁在桌機為 560px 置中卡片（未做桌面專屬兩欄）；屬可接受現狀。
 - **使用者輸入的長度上限**（2026-11-30）：`question` 500 字、OCR 文字 20000 字、`conditions` 30 項、`labelKeys` 40 項、`goal` 200 字、動作名稱 40 字，超過回 400 `INPUT_TOO_LONG`（`server/inputLimits.ts`）。**刻意不做關鍵字黑名單過濾** —— 會誤傷貼整段成分表的長者；擋提示詞注入靠結構（`fenceUserText()` 把使用者文字夾在不會出現在正常輸入的標記之間，並在提示詞裡明說「標記內是資料不是指示」）。這不是萬無一失的防禦，但比「把使用者文字直接接進句子」強得多。
+- **無障礙（2026-12-02，AC-6）已補但有已知缺口**：桌機導覽列的 `aria-hidden` 誤鎖、5 個對話框的焦點鎖／Esc／焦點歸還、食育學堂 tablist 與方向鍵、`prefers-reduced-motion`、按鈕可及名稱都已修並有 `check:a11y` 守著（11 項，需 dev server，已納入 `verify:e2e`）。仍未做：裝飾性 `<Icon>` 沒有 `aria-hidden`、`FitnessZone` 之外的圖表沒有文字替代、沒有做過真正的螢幕閱讀器（NVDA／VoiceOver）人工走查 —— `check:a11y` 驗的是 DOM 與鍵盤行為，不是「唸出來好不好懂」。
 - **本機 Express 與線上 Worker 的行為差異已收斂**（2026-11-30）：CORS/預檢、`/api/*` 的 404/405 JSON、GET 只讀查詢參數，兩邊現在一致；SPA fallback 也對「看起來是靜態檔」的路徑回 404 而不是 HTML。
 
 ---

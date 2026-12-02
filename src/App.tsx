@@ -158,6 +158,7 @@ import {
   getTtsSequence,
 } from './utils/tts';
 import { getTtsSettings, setTtsVolume, setTtsVoiceLang, resolveVoiceLang } from './utils/ttsSettings';
+import { useDialogFocusTrap, useMediaQuery } from './utils/focusTrap';
 import { generateSampleLabelDataUrl, DEMO_LABELS } from './data/samples';
 import { DietHealthHistory } from './components/DietHealthHistory';
 import { HealthQASection } from './components/HealthQASection';
@@ -822,6 +823,7 @@ export default function App() {
   const [expandedConditionId, setExpandedConditionId] = useState<string | null>(null);
   const [showMigrationPrompt, setShowMigrationPrompt] = useState(false);
 
+
   /**
    * 舊版設定遷移。
    *
@@ -883,6 +885,21 @@ export default function App() {
     setShowMigrationPrompt(false);
     speakText(t('settings.savedKeptToast'), { rate: 0.9, preferLanguage: ttsLang });
   };
+
+  /**
+   * AC-6：舊版設定遷移提示的焦點鎖。
+   *
+   * ⚠️ 這個 hook 刻意**放在 `keepExistingConditions` 之後**才呼叫。
+   *    hooks 只需要「每次 render 的呼叫順序一致」，不需要集中在檔頭；
+   *    放在這裡是因為它需要那個函式當 Escape 的處理器，
+   *    而把它拉到前面的話就得另外做一個 ref 轉接，只是自找麻煩。
+   *
+   * Escape 走 `keepExistingConditions`（保留使用者原本的勾選）：
+   * 這個提示問的是「舊設定怎麼辦」，預設答案已經是「保留」，
+   * 所以關掉它＝保留、不會變動任何資料；另一顆按鈕（改成新版預設值）
+   * 才會改到設定，不該是鍵盤上最順手那個鍵的副作用。
+   */
+  const migrationDialogRef = useDialogFocusTrap(showMigrationPrompt, keepExistingConditions);
 
   /** 改用新版資料的預設勾選（高血壓／糖尿病／高血脂），不設成空清單。 */
   const resetToDefaultConditions = () => {
@@ -957,6 +974,26 @@ export default function App() {
    *   收起時加 pointer-events-none 讓點擊穿透，才不會擋住底下的畫面。
    */
   const [isMenuOpen, setIsMenuOpen] = useState<boolean>(false);
+
+  /**
+   * 目前是不是「桌機版側邊欄」的斷點（≥520px）。AC-6。
+   *
+   * 【為什麼需要這個值（這是一個真實的無障礙 bug，不是理論問題）】
+   *   同一個 DOM 兼任兩種角色（見下面側邊欄那段長註解）：
+   *   手機＝滑出抽屜、桌機＝常駐側邊欄。收合狀態靠 `isMenuOpen`。
+   *
+   *   但 `isMenuOpen` 在桌機上**永遠是 false**（桌機不需要「打開」選單，
+   *   側邊欄本來就在那）。於是原本寫的 `aria-hidden={!isMenuOpen}`
+   *   在桌機＝`aria-hidden={true}` —— 螢幕閱讀器與鍵盤使用者
+   *   **完全看不到／按不到整個導覽列**，包含全部 9 個分頁。
+   *   視覺上一切正常，所以這個 bug 不會被「看起來有沒有壞」抓到。
+   *
+   * 【為什麼用 matchMedia 而不是 window.innerWidth】
+   *   斷點是 Tailwind 的 `min-[520px]`，寫在 CSS。若 JS 另寫
+   *   `innerWidth >= 520`，兩邊會各自漂移 —— 正是「修好一半」的典型長相。
+   *   `useMediaQuery` 直接問同一條 media query 字串，答案必然一致。
+   */
+  const isDesktopNav = useMediaQuery('(min-width: 520px)');
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isNetworkDelayed, setIsNetworkDelayed] = useState<boolean>(false);
   /**
@@ -2418,15 +2455,39 @@ export default function App() {
                    副標只有 5 個字（約 95px），不會改變任何寬度。
                 ⚠️ 英文模式副標是空字串，用守衛避免渲染空元素。 */}
             {/* ★ 2026-10-03：主標連點 7 下進入開發者面板（使用者指定）。
-                ⚠️ 用 <h1 onClick> 而不是包一個 <button>：
-                   包成按鈕會讓它變成可見的互動元素（focus ring、hover 效果、
-                   讀屏軟體會念成按鈕），那就不是隱藏手勢了。
-                   鍵盤使用者仍可用下面抽屜裡的入口（見 devHint）。 */}
+               ★ AC-6（2026-12-02）：補上鍵盤與讀屏的可及性。
+
+               【原本的寫法與它的問題】
+                 用純 <h1 onClick>，註解理由是「包成按鈕會變成可見的互動元素，
+                 那就不是隱藏手勢了」。那個顧慮對**滑鼠**成立，但它同時造成
+                 一個不對稱：**看得到的人有這個功能，用鍵盤／讀屏的人完全沒有**。
+                 舊註解還寫「鍵盤使用者仍可用下面抽屜裡的入口（見 devHint）」——
+                 `devHint` 這個東西在整個專案裡**不存在**，那句話是假的。
+
+               【現在的作法】
+                 role="button" + tabIndex={0} + Enter/Space。
+                 它是標題，不是真按鈕，所以不改成 <button>（會破壞 h1 的
+                 文件大綱，且那確實會讓 hover 效果透出來）。
+                 視覺上仍然只有 `:focus-visible` 才有外框 —— 滑鼠點它時
+                 不會出現任何「這是按鈕」的暗示，隱藏手勢的原始目的保住了。
+                 讀屏軟體會唸「LabelBuddy AI，按鈕」，這是**如實描述**：
+                 它真的可以按。 */}
             <div className="flex flex-col min-w-0">
               <h1
                 id="app-title"
+                role="button"
+                tabIndex={0}
+                aria-label={t('dev.openPanelAria')}
                 onClick={handleTitleTap}
-                className="text-[20px] font-black text-blue-950 tracking-tight whitespace-nowrap shrink-0 leading-tight select-none"
+                onKeyDown={(e) => {
+                  /* Enter/Space 是「按鈕」的標準啟動鍵；Space 要 preventDefault
+                     否則會捲動頁面（那是 Space 在文件中的預設行為）。 */
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleTitleTap();
+                  }
+                }}
+                className="text-[20px] font-black text-blue-950 tracking-tight whitespace-nowrap shrink-0 leading-tight select-none cursor-default rounded-md focus:outline-none focus-visible:ring-4 focus-visible:ring-blue-500"
               >
                 LabelBuddy AI
               </h1>
@@ -2509,7 +2570,14 @@ export default function App() {
         className={`fixed inset-0 z-[70] min-[520px]:static min-[520px]:inset-auto min-[520px]:z-auto min-[520px]:col-start-1 min-[520px]:row-start-2 min-[520px]:row-span-2 min-[520px]:min-h-0 ${
           isMenuOpen ? '' : 'pointer-events-none min-[520px]:pointer-events-auto'
         }`}
-        aria-hidden={!isMenuOpen}
+        /**
+         * ⚠️ AC-6：`!isMenuOpen` 只在手機成立。
+         *    桌機的側邊欄是常駐的，`isMenuOpen` 卻永遠是 false，
+         *    照原樣寫等於對輔助科技宣告「這個導覽列不存在」。
+         *    加上 `!isDesktopNav` 之後：手機維持原行為（收起時隱藏），
+         *    桌機一律可見。這也是鍵盤使用者第一次能 Tab 到分頁。
+         */
+        aria-hidden={!isMenuOpen && !isDesktopNav}
       >
         {/* 遮罩：點一下關閉選單（桌機不需要，側邊欄常駐） */}
         <div
@@ -4333,10 +4401,12 @@ export default function App() {
              為基準置中，導致彈窗掉出視窗外。 */}
       {showMigrationPrompt && (
         <div
+          ref={migrationDialogRef}
           role="dialog"
           aria-modal="true"
           aria-labelledby="migration-title"
-          className="fixed inset-0 min-[520px]:absolute z-[60] bg-black/70 flex items-center justify-center p-[20px]"
+          tabIndex={-1}
+          className="fixed inset-0 min-[520px]:absolute z-[60] bg-black/70 flex items-center justify-center p-[20px] focus:outline-none"
           onClick={keepExistingConditions}
         >
           <div

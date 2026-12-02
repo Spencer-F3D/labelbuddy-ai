@@ -42,6 +42,7 @@ import { PHYSICAL_INDICATORS } from '../data/conditions';
 import { speakText, stopSpeech, ttsLanguageFor } from '../utils/tts';
 // 雙語（2026-09-28 第三階段）：介面文字走 t()，慢性病名稱查共用對照表
 import { useI18n } from '../i18n/I18nContext';
+import { useDialogFocusTrap } from '../utils/focusTrap';
 import type { TranslationKey } from '../i18n/translations';
 import { conditionName as localizedConditionName } from '../data/bilingual';
 import { localizeDietRecord } from '../data/bilingualContent';
@@ -68,6 +69,14 @@ export const DietHealthHistory: React.FC<DietHealthHistoryProps> = ({
   const [isSpeakingSummary, setIsSpeakingSummary] = useState<boolean>(false);
   const [activeSpeakingRecordId, setActiveSpeakingRecordId] = useState<string | null>(null);
   const [showExportModal, setShowExportModal] = useState<boolean>(false);
+
+  /**
+   * AC-6：焦點鎖在匯出視窗內 + Escape 關閉 + 關閉後焦點歸還。
+   *
+   * 這個視窗的內容會**被朗讀**（健康概況摘要），所以焦點進去之後
+   * 讓螢幕閱讀器從標題開始唸，比直接跳到關閉鈕有意義。
+   */
+  const exportDialogRef = useDialogFocusTrap(showExportModal, () => setShowExportModal(false));
   const [copiedSuccess, setCopiedSuccess] = useState<boolean>(false);
 
   /**
@@ -725,9 +734,12 @@ export const DietHealthHistory: React.FC<DietHealthHistoryProps> = ({
       {/* ======================================================== */}
       {showExportModal && (
         <div
+          ref={exportDialogRef}
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 min-[520px]:absolute z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200"
+          aria-labelledby="export-modal-title"
+          tabIndex={-1}
+          className="fixed inset-0 min-[520px]:absolute z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200 focus:outline-none"
         >
           <div className="bg-white w-full max-w-lg rounded-3xl p-5 sm:p-6 border-4 border-blue-900 shadow-2xl flex flex-col space-y-4 max-h-[92%] overflow-y-auto">
             {/* 標題與關閉按鈕 */}
@@ -737,7 +749,7 @@ export const DietHealthHistory: React.FC<DietHealthHistoryProps> = ({
                   <FileText className="w-6 h-6 text-indigo-900" />
                 </div>
                 <div>
-                  <h3 className="text-[20px] font-black text-slate-950">
+                  <h3 id="export-modal-title" className="text-[20px] font-black text-slate-950">
                     {t('history.modalTitle')}
                   </h3>
                   <p className="text-[16px] font-bold text-slate-500">

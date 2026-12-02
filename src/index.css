@@ -89,6 +89,47 @@ html[data-density='compact'] [class~='text-[20px]'] {
 
 /* ── 中（`normal`）：刻意沒有任何規則（見檔頭說明）──────────────────────── */
 
+/* ═══════════════════════════════════════════════════════════════════════════
+ * 減少動態效果（`prefers-reduced-motion`）— AC-6，2026-12-02
+ * ═══════════════════════════════════════════════════════════════════════════
+ * 【為什麼需要】
+ *   全 App 到處都是 `transition-all` / `active:scale-95` / `animate-in`
+ *   （抽屜滑出、按鈕縮放、彈窗淡入、載入圖示旋轉）。
+ *   對前庭功能敏感的人來說，大量縮放與滑動會造成暈眩、噁心。
+ *   這是作業系統層級的偏好設定，使用者已經在系統裡表達過了 ——
+ *   我們不去讀它，就等於忽略一個使用者主動提出的需求。
+ *
+ * 【為什麼不是關掉所有動畫】
+ *   完全沒有動畫會讓「有沒有按下」變得難以判斷（缺少回饋）。
+ *   所以保留極短（0.01ms）的 transition：狀態仍然會變，
+ *   只是不再有肉眼可見的移動過程。
+ *
+ * 【⚠️ 不影響 `prefers-reduced-motion: reduce` 以外的使用者】
+ *   整段包在 media query 內，預設行為完全不變。
+ *
+ * 【⚠️ 為什麼用 `*` 而不是逐個列出】
+ *   這個專案的動畫散在 40 多個檔案裡，逐個列出必然漏掉，
+ *   而漏掉的那一個不會報錯、只有敏感的使用者會感受到。
+ *   唯一要避免的是**把載入指示器也凍結**（見下一條）。
+ * ═══════════════════════════════════════════════════════════════════════════ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* 滑鼠指標仍要顯示「正在處理」—— 這是狀態，不是裝飾。
+     凍結它會讓使用者以為 App 卡住了（那比轉圈更糟）。 */
+  .animate-spin {
+    animation-duration: 1.5s !important;
+    animation-iteration-count: infinite !important;
+  }
+}
+
 body {
   margin: 0;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;

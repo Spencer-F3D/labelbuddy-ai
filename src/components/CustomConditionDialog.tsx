@@ -24,6 +24,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { useDialogFocusTrap } from '../utils/focusTrap';
 
 interface CustomConditionDialogProps {
   /** 是否顯示 */
@@ -49,6 +50,14 @@ export const CustomConditionDialog: React.FC<CustomConditionDialogProps> = ({
   const [text, setText] = useState(initialValue);
   const [showEmptyHint, setShowEmptyHint] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  /**
+   * AC-6：焦點鎖在對話框內 + Escape 取消 + 關閉後焦點歸還。
+   *
+   * 這個對話框用「取消」語意（不是確定）—— 按 Esc 不該幫使用者送出
+   * 一個他可能還在想的慢性病名稱。
+   */
+  const dialogRef = useDialogFocusTrap(open, onCancel);
 
   /**
    * 每次「開啟」都重設成傳入的初始值，並把焦點放進輸入框。
@@ -80,10 +89,17 @@ export const CustomConditionDialog: React.FC<CustomConditionDialogProps> = ({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={t('conditions.customLabel')}
-      className="fixed inset-0 min-[520px]:absolute z-[70] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+      /**
+       * tabIndex={-1}：讓容器本身能接住焦點。
+       * 少了它，`useDialogFocusTrap` 的 fallback（聚焦容器）會失效，
+       * 焦點就掉回 <body> —— 螢幕閱讀器不會唸出對話框的存在。
+       */
+      tabIndex={-1}
+      className="fixed inset-0 min-[520px]:absolute z-[70] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 focus:outline-none"
     >
       <div className="bg-white w-full max-w-md rounded-3xl p-5 border-4 border-blue-800 flex flex-col gap-4 max-h-[90%] overflow-y-auto">
         {/* 標題列 */}
@@ -104,6 +120,8 @@ export const CustomConditionDialog: React.FC<CustomConditionDialogProps> = ({
         <input
           id="custom-condition-input"
           ref={inputRef}
+          /* 開啟時焦點直接進輸入框（這個對話框唯一的任務就是打字） */
+          data-autofocus
           type="text"
           value={text}
           onChange={(e) => {

@@ -33,6 +33,7 @@ import React, { useEffect, useState } from 'react';
 import { X, RefreshCw, Cpu, Server, Activity, Smartphone, Globe } from 'lucide-react';
 import { apiUrl } from '../utils/apiBase';
 import { useI18n } from '../i18n/I18nContext';
+import { useDialogFocusTrap } from '../utils/focusTrap';
 import { isNativeTts, canSpeak } from '../utils/tts';
 import { getBrowserOcrState, getLastOcrDiagnostics } from '../ocr/ocrBrowser';
 
@@ -120,6 +121,14 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
   const { t } = useI18n();
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [loading, setLoading] = useState(true);
+
+  /**
+   * AC-6：焦點鎖在面板內 + Escape 關閉 + 關閉後焦點歸還。
+   *
+   * 這個面板是「一直開著」的工具型介面（開發者會反覆看數字），
+   * Escape 關閉對它特別重要 —— 否則只能想辦法把焦點移回右上角的 X。
+   */
+  const panelRef = useDialogFocusTrap(true, onClose);
   const [failed, setFailed] = useState(false);
   const [fetchedAt, setFetchedAt] = useState<string>('');
 
@@ -195,10 +204,13 @@ export const DeveloperPanel: React.FC<DeveloperPanelProps> = ({ onClose, context
 
   return (
     <div
-      className="fixed inset-0 min-[520px]:absolute z-[80] bg-black/70 flex items-start justify-center overflow-y-auto p-[12px]"
+      ref={panelRef}
+      className="fixed inset-0 min-[520px]:absolute z-[80] bg-black/70 flex items-start justify-center overflow-y-auto p-[12px] focus:outline-none"
       role="dialog"
       aria-modal="true"
       aria-label={t('dev.title')}
+      /* 讓容器本身接得住焦點（見 utils/focusTrap.ts 的 fallback 說明） */
+      tabIndex={-1}
     >
       <div className="w-full max-w-[420px] bg-white rounded-2xl border-2 border-slate-800 flex flex-col my-[16px]">
         {/* ── 標題列 ── */}

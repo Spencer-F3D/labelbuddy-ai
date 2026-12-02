@@ -29,6 +29,7 @@
 import React, { useState } from 'react';
 import { Trash2, AlertTriangle, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { useDialogFocusTrap } from '../utils/focusTrap';
 
 /** 本 App 所有儲存鍵的共同前綴（含 `labelbuddy-` 與 `labelbuddy_`） */
 const STORAGE_PREFIX = 'labelbuddy';
@@ -62,6 +63,15 @@ export const ClearAllDataSection: React.FC = () => {
   /** 0 = 未開啟；1 = 第一級警告；2 = 第二級（最後確認） */
   const [stage, setStage] = useState<0 | 1 | 2>(0);
 
+  /**
+   * AC-6：焦點鎖在警告彈窗內。
+   *
+   * 這裡的 Escape **一律當成取消**（回到 stage 0），即使已經走到第 2 級。
+   * 理由：這是不可逆的破壞性操作，任何模糊的輸入都應該往「什麼都不做」
+   * 的方向倒 —— 使用者真要刪，再按一次就好；誤刪則沒有第二次機會。
+   */
+  const dialogRef = useDialogFocusTrap(stage > 0, () => setStage(0));
+
   const doClear = () => {
     clearAllAppData();
     // 重新載入 → App 從空的 localStorage 重新初始化 → 自動回到引導頁
@@ -92,16 +102,31 @@ export const ClearAllDataSection: React.FC = () => {
       {/* ── 兩級警告彈窗 ──────────────────────────────────────── */}
       {stage > 0 && (
         <div
+          ref={dialogRef}
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 min-[520px]:absolute z-[70] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          /**
+           * 沒有 `aria-label` 時，`role="dialog"` 會被螢幕閱讀器唸成
+           * 「對話框」而不帶任何說明 —— 使用者不知道現在為什麼被打斷。
+           * 用 `aria-labelledby` 指向標題（標題本身會隨 stage 變）。
+           */
+          aria-labelledby="clear-dialog-title"
+          /**
+           * AC-6：`tabIndex={-1}` 讓容器本身接得住焦點。
+           * 這個彈窗刻意**不用** `data-autofocus` —— 第一級與第二級的第一個
+           * 可聚焦元素都是「取消」，但那純粹是版面順序的巧合。
+           * 讓焦點先落在容器上（螢幕閱讀器會唸出標題與說明），
+           * 使用者自己決定往哪裡走，是對破壞性操作最安全的預設。
+           */
+          tabIndex={-1}
+          className="fixed inset-0 min-[520px]:absolute z-[70] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 focus:outline-none"
         >
           <div className="bg-white w-full max-w-md rounded-3xl p-5 border-4 border-rose-600 flex flex-col gap-4 max-h-[90%] overflow-y-auto">
             {/* 標題列 */}
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-7 h-7 text-rose-700 shrink-0" aria-hidden="true" />
-                <h3 className="text-[19px] font-black text-rose-900">
+                <h3 id="clear-dialog-title" className="text-[19px] font-black text-rose-900">
                   {stage === 1 ? t('clear.step1Title') : t('clear.step2Title')}
                 </h3>
               </div>

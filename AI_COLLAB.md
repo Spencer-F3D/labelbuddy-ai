@@ -169,7 +169,7 @@ npm run ship                   # 或雙擊「一鍵同步.bat」
 
 ## 2. 目前狀態（**每次改完請更新這一節**）
 
-- 最後更新：2026-12-02 11:40（版本 V1.0.1：AC-5 每日硬上限、Worker /api 404、TRUST_PROXY 警告）
+- 最後更新：2026-12-02 12:10（版本 V1.0.1：AC-6 無障礙 —— 桌機導覽列對輔助科技不存在、5 個對話框沒有焦點鎖）
 - 最新 commit：見 `git log -1`
 - ★ **2026-12-01 新增**：**單元測試框架（vitest）**。在這之前專案只有「型別檢查 ＋ 33 支專用腳本」，
   沒辦法測「一個純函式餵某個輸入會回什麼」。新增 `vitest.config.ts`、`npm run test` / `test:watch`，
@@ -1568,3 +1568,91 @@ Worker 端不受影響（讀 `request.cf.clientIp`）。
 **還沒做／有疑問**：
 - KV 的非原子性與最終一致性是刻意的取捨，不是待辦。若哪天真的需要精確計數，再評估 Durable Object。
 - `.quota.json` 放專案根目錄（已 gitignore）。放 `os.tmpdir()` 會在下一次開機被清掉，等於每天歸零。
+
+### 2026-12-02（AC-6）無障礙：桌機導覽列對輔助科技不存在、5 個對話框沒有焦點鎖
+
+**問題一：桌機的側邊導覽列被宣告成「不存在」（最嚴重）**
+
+`src/App.tsx` 的側邊欄 wrapper 上寫著 `aria-hidden={!isMenuOpen}`。
+手機（< 520px）這是對的 —— 選單沒拉開時不該被讀到。
+但桌機（≥ 520px）側邊欄是**常駐可見**的，`isMenuOpen` 卻永遠是 `false`，
+於是 `aria-hidden="true"` 一直掛在那裡：螢幕閱讀器讀不到、鍵盤也 Tab 不進去，
+9 個分頁（首頁／掃描／歷史／食育／問答／慢性病／設定…）對輔助科技等於不存在。
+
+這種 bug 用眼睛看永遠看不出來 —— 畫面上一切正常。
+用「原始碼裡有沒有 aria 屬性」的靜態檢查也抓不到 —— 屬性確實在，只是值錯了。
+
+修法：新增 `useMediaQuery('(min-width: 520px)')` 得到 `isDesktopNav`，
+改成 `aria-hidden={!isMenuOpen && !isDesktopNav}`。
+（沒有用 `inert`：`inert` 會連滑鼠事件一起關掉，而這裡要保留可點性。）
+
+**問題二：`role="dialog" aria-modal="true"` 卻沒有焦點鎖**
+
+5 個對話框（自填病症、清除所有資料、開發者面板、健康概況匯出、資料遷移提示）
+都宣告了 `aria-modal="true"`，但**沒有任何一個**攔 Tab 或處理 Escape。
+`aria-modal` 只是「告訴」輔助科技外面還有東西；它不會自己把焦點關進框裡。
+實際行為是：Tab 幾下就跑到背景頁面、焦點消失在對話框後面，
+而使用者以為自己還在對話框裡。
+
+修法：新增 `src/utils/focusTrap.ts`：
+- `useDialogFocusTrap(open, onClose)` — 開啟時記住原本焦點、優先聚焦 `[data-autofocus]`、
+  Tab/Shift+Tab 在框內循環、焦點跑到框外會被拉回、Escape 觸發 `onClose`、
+  關閉時把焦點還給原本的元素。
+  **Escape 跳過 IME 組字**（`event.isComposing`）—— 中文輸入法按 Esc 是取消選字，
+  不是關對話框；少了這個判斷，打中文時按 Esc 會把填到一半的內容關掉。
+- `useMediaQuery(query)` — 斷點判斷集中在 JS 與 CSS 的同一處事實。
+
+兩個刻意的不對稱：
+- **清除所有資料**：Escape 一律當「取消」（回到上一步），破壞性操作往「什麼都不做」倒；
+  而且**不標 `data-autofocus`** —— 第一個可聚焦元素剛好是「取消」純屬版面巧合，
+  不該讓它變成預設。讓使用者自己決定。
+- **焦點歸還**只在原本焦點是「真實元素」時才做。若原本焦點在 `<body>` 上，
+  硬呼叫 `body.focus()` 是無效操作，結果和沒做一樣，卻會讓檢查無法分辨
+  「還原了」與「本來就在那」。留空比假裝成功誠實。
+
+**問題三：食育學堂的分頁只是三個長得像分頁的按鈕**
+
+`<nav>` 裡三顆按鈕，沒有 `role="tablist"`、沒有 `role="tab"`、
+沒有 `aria-selected`、沒有 roving tabindex、方向鍵沒反應。
+螢幕閱讀器會唸成「按鈕 測驗 按鈕 圖鑑 按鈕 進度」——
+聽不出這是一組互斥的分頁，也不知道現在在哪一頁。
+
+修法：`role="tablist"` + `role="tab"` + `aria-selected` + `aria-controls`
++ roving tabindex（只有選中那個 `tabIndex=0`）+ 方向鍵／Home／End 切換，
+面板加 `role="tabpanel"` 與 `aria-labelledby`（DOM 同時只有一個面板，所以只包一個）。
+
+**問題四：`prefers-reduced-motion` 完全沒被尊重**
+
+`index.css` 裡沒有任何 reduced-motion 規則。前庭功能敏感的使用者
+（暈眩、偏頭痛）在系統設定關掉動畫後，App 仍然照播。
+修法：全域把 `animation-duration` 與 `transition-duration` 壓到 0.01ms，
+`animation-iteration-count: 1`，`scroll-behavior: auto`。
+**但保留 `.animate-spin` 為 1.5s infinite** —— 載入指示器是「狀態」不是「裝飾」，
+凍結它會讓使用者以為 App 卡住，比動畫本身更糟。
+
+**問題五：其他零散項**
+- `<h1 onClick>` 的隱藏開發者入口：加上 `role="button"`、`tabIndex={0}`、
+  Enter/Space 觸發、`aria-label`。舊註解寫「鍵盤使用者仍可用下面抽屜裡的入口（見 devHint）」
+  —— `devHint` 這個東西**全專案不存在**，是一句安慰性的假話，已刪除並改寫。
+- 主題篩選 pill 補 `aria-pressed`；測驗解說區補 `role="status"`。
+
+**新增檢查：`npm run check:a11y`（`scripts/check-a11y.mjs`，11 項）**
+
+為什麼不能用靜態掃描：這次全部是「屬性在，但行為不對」的類型。
+只有真的按 Tab、真的按 Escape、真的在桌機尺寸下讀 `aria-hidden`，才知道有沒有修好。
+
+兩條自我約束寫進腳本：
+- **每個檢查都回報「掃了幾個東西」**，0 個＝檢查本身失效，算失敗。
+  否則選擇器打錯時會得到永遠綠的假通過。
+- **引導流程用迴圈按掉**（最多 12 次），不寫死「先語言、再身分」的順序。
+  流程改版時寫死的順序會靜默失效，然後在錯誤的頁面上做檢查。
+
+反向驗證：把 `aria-hidden` 改回 `{!isMenuOpen}`，檢查立刻紅燈並指出
+「6 個分頁，6 個被 aria-hidden（menu-item-home, menu-item-scan, ...）」。還原後 11 項全綠。
+
+`check:a11y` 已納入 `verify:e2e`（該指令從六支變七支），也可單獨跑。
+
+**還沒做／有疑問**：
+- `FoodEdClassroom` 的圖示 `<Icon>` 沒有加 `aria-hidden="true"`（純裝飾）。不是阻斷性問題。
+- 五個對話框的焦點鎖共用同一個 hook，因此行為一致；但每個對話框的
+  「Escape 應該做什麼」是各自決定的（例如清除資料是取消、匯出是關閉）。

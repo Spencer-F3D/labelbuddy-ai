@@ -44,6 +44,7 @@
     "measure:onboarding": "node scripts/measure-onboarding.mjs",
     "check:layout": "node scripts/check-layout-senior.mjs",
     "check:ui": "node scripts/check-ui-cjk.mjs",
+    "check:a11y": "node scripts/check-a11y.mjs",
     "preview:labels": "node scripts/preview-sample-labels.mjs",
     "verify:all": "npm run lint && npm run test && npm run verify:conditions && npm run check:i18n && npm run check:joins && npm run check:cache && npm run check:diet && npm run check:mode && npm run check:lookup && npm run check:quiz && npm run check:learn && npm run check:privacy && npm run check:bank && npm run check:parity && npm run check:version",
     "verify:e2e": "node scripts/verify-e2e.mjs"

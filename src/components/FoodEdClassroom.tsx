@@ -408,7 +408,44 @@ export const FoodEdClassroom: React.FC<FoodEdClassroomProps> = ({
           原本順序是 教材 → 測驗 → 進度，使用者反映「沒看到測驗分頁」。
           測驗是唯一有互動、需要思考的分頁 —— 它才是食育的核心，
           放在第一並設為預設，使用者一進來就直接開始作答。 */}
-      <nav aria-label={t('classroom.tabsAria')} className="grid grid-cols-3 gap-1.5">
+      {/*
+        AC-6（2026-12-02）：原本只有 role="tab" + aria-selected，但**缺少 tablist
+        這個父角色**，也沒有方向鍵。對輔助科技的後果是：
+          ① 讀屏會把三個 tab 當成三個孤立的按鈕，不會唸「第 1 個，共 3 個」。
+          ② 鍵盤使用者按 Tab 要按三次才能離開這一區（正確的 tab 模式
+             是「一次進入、方向鍵切換」）。
+        修法：外層 role="tablist"、按鈕做 roving tabindex（只有選中那個是 0，
+        其餘 -1）、左右方向鍵切換並跟著移焦點、Home/End 跳到頭尾。
+      */}
+      <nav
+        role="tablist"
+        aria-label={t('classroom.tabsAria')}
+        className="grid grid-cols-3 gap-1.5"
+        onKeyDown={(e) => {
+          const ids = ['quiz', 'cards', 'progress'] as const;
+          const index = ids.indexOf(tab);
+          /** 方向鍵在 tablist 裡是「切換分頁」，不是「捲動頁面」。 */
+          let next = index;
+          if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (index + 1) % ids.length;
+          else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp')
+            next = (index - 1 + ids.length) % ids.length;
+          else if (e.key === 'Home') next = 0;
+          else if (e.key === 'End') next = ids.length - 1;
+          else return;
+          e.preventDefault();
+          const target = ids[next]!;
+          stopSpeech();
+          setTab(target);
+          /**
+           * 焦點要跟著跑。用 querySelector 而不是 ref 陣列 ——
+           * tab 只有三個而且是這個檔案內的固定清單，
+           * 但用 id 找可以避免多宣告三個 ref 與它們的清理邏輯。
+           */
+          requestAnimationFrame(() => {
+            document.getElementById(`classroom-tab-${target}`)?.focus();
+          });
+        }}
+      >
         {(
           [
             {
@@ -434,8 +471,11 @@ export const FoodEdClassroom: React.FC<FoodEdClassroomProps> = ({
           <button
             key={id}
             type="button"
+            id={`classroom-tab-${id}`}
             aria-selected={tab === id}
             role="tab"
+            /* roving tabindex：整組只佔一個 Tab 停靠點 */
+            tabIndex={tab === id ? 0 : -1}
             onClick={() => {
               stopSpeech();
               setTab(id);
@@ -459,6 +499,13 @@ export const FoodEdClassroom: React.FC<FoodEdClassroomProps> = ({
         ))}
       </nav>
 
+      {/*
+        AC-6：三個分頁內容包在一個 tabpanel 裡。
+        ⚠️ 用**單一** tabpanel + `aria-labelledby` 指向目前 tab，
+           而不是每個分頁各包一個 —— 因為 DOM 裡同時只有一個分頁存在，
+           單一容器才不會讓讀屏在切換後找不到「現在這一區是什麼」。
+      */}
+      <div role="tabpanel" id={`classroom-panel-${tab}`} aria-labelledby={`classroom-tab-${tab}`}>
       {/* ================= 分頁 1：知識卡 ================= */}
       {tab === 'cards' && (
         <>
@@ -467,6 +514,8 @@ export const FoodEdClassroom: React.FC<FoodEdClassroomProps> = ({
             <button
               type="button"
               onClick={() => setTopicFilter(null)}
+              /* AC-6：「已選取」原本只靠顏色表達 —— 色盲與讀屏都看不出來 */
+              aria-pressed={topicFilter === null}
               className={`min-h-[48px] px-4 rounded-full text-[16px] font-bold border-2 whitespace-nowrap cursor-pointer transition-all ${
                 topicFilter === null
                   ? 'bg-blue-900 text-white border-blue-950'
@@ -480,6 +529,7 @@ export const FoodEdClassroom: React.FC<FoodEdClassroomProps> = ({
                 key={topic}
                 type="button"
                 onClick={() => setTopicFilter(topic)}
+                aria-pressed={topicFilter === topic}
                 className={`min-h-[48px] px-4 rounded-full text-[16px] font-bold border-2 whitespace-nowrap cursor-pointer transition-all ${
                   topicFilter === topic
                     ? 'bg-blue-900 text-white border-blue-950'
@@ -699,6 +749,7 @@ export const FoodEdClassroom: React.FC<FoodEdClassroomProps> = ({
           </button>
         </>
       )}
+      </div>
     </div>
   );
 };

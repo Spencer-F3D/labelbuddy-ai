@@ -279,6 +279,7 @@ const zhTW = {
           它們是專有名稱，翻譯了反而對不上 API 與日誌。
           所以那些字串直接寫在元件裡，不走 i18n。 */
   'dev.title': '開發者資訊',
+  'dev.openPanelAria': '開啟開發者資訊（連續點 7 下，或用 Enter 鍵）',
   'dev.aiUsage': 'AI 用量（標籤辨識鏈）',
   'dev.noKey': '未設定金鑰',
   'dev.cooling': '冷卻中',
@@ -1102,6 +1103,7 @@ const en: Record<TranslationKey, string> = {
   /* ── Developer panel (2026-10-03): tap the title 7 times. ── */
   /* ── Developer panel (2026-10-03) ── */
   'dev.title': 'Developer',
+  'dev.openPanelAria': 'Open developer info (tap 7 times, or press Enter)',
   'dev.aiUsage': 'AI usage (label recognition chain)',
   'dev.noKey': 'No key',
   'dev.cooling': 'Cooling down',

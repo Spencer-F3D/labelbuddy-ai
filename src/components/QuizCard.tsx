@@ -134,9 +134,24 @@ export function QuizCard({
         })}
       </div>
 
-      {/* 解說 */}
+      {/*
+        解說區。AC-6（2026-12-02）：加上 role="status"。
+
+        【為什麼需要】
+          作答後這裡會**動態出現**一段結果（答對／再想一下 ＋ 解說）。
+          對看得到的人來說，那是一眼就看到的色塊；對讀屏使用者來說，
+          如果沒有 role="status"，畫面上什麼都沒有發生 ——
+          他要自己往下 Tab 才會發現多了一段內容，而且不知道該不該找。
+
+        ⚠️ `aria-live` 預設是 `polite`（不插斷目前朗讀），
+           這裡刻意維持 polite：作答後使用者可能還在聽選項，
+           硬插斷會讓他聽不完整。
+        ⚠️ 放在 `answered &&` 內：沒作答時不該存在這個 live region，
+           否則一進畫面讀屏會唸出空的狀態區。
+      */}
       {answered && (
         <div
+          role="status"
           className={`mt-3 rounded-xl border-2 p-3 ${
             isCorrect ? 'bg-emerald-50 border-emerald-500' : 'bg-amber-50 border-amber-500'
           }`}

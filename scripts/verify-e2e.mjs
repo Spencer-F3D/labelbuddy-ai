@@ -4,12 +4,13 @@
  * ============================================================================
  *
  * 【為什麼要有這個聚合指令】
- *   專案裡有六支「開真的瀏覽器、點真的按鈕」的檢查：
+ *   專案裡有七支「開真的瀏覽器、點真的按鈕」的檢查：
  *     check:layout        版面（360×640 手機尺寸、元素不重疊、字不溢出）
  *     measure:onboarding  首次啟動流程能不能走完
  *     check:ui            中日韓字元有沒有被截斷或吃字
  *     check:conditions-ui 自訂慢性病輸入的互動
  *     check:pregnancy     孕期關鍵字（走真的 /api/analyze-label）
+ *     check:a11y          無障礙（焦點鎖、Esc、aria-hidden、reduced motion）
  *     check:tts           語音朗讀的失敗模式
  *
  *   它們**都不在 `verify:all` 裡**，理由是對的：需要 Chrome／Edge 與 dev server，
@@ -23,8 +24,8 @@
  *     但至少「跑全部端到端」變成一句話，而不是翻文件拼六條命令。
  *
  * 【這支腳本負責什麼、不負責什麼】
- *   負責：起 dev server、依序跑六支、彙總結果、關掉 server。
- *   不負責：改變任何一支檢查的判定邏輯 —— 那六支各自印自己的結果與結束碼，
+ *   負責：起 dev server、依序跑七支、彙總結果、關掉 server。
+ *   不負責：改變任何一支檢查的判定邏輯 —— 那七支各自印自己的結果與結束碼，
  *           這裡只如實轉述。**不重寫判定**（重寫＝第二個真相）。
  *
  * 用法：
@@ -58,7 +59,7 @@ const ONLY = (args.find((a) => a.startsWith('--only=')) || '')
   .filter(Boolean);
 
 /**
- * 六支端到端檢查。
+ * 七支端到端檢查。
  *
  * `needsServer: false` 的是 `check:tts` —— 它自己起一台（固定 3231），
  * 因為它要驗的正是「TTS 在真實的 dev 模式下會不會靜默失敗」，
@@ -70,6 +71,7 @@ const SUITES = [
   { key: 'cjk', label: '中日韓字元截斷', cmd: [NODE, ['scripts/check-ui-cjk.mjs', BASE]], needsServer: true },
   { key: 'conditions', label: '自訂慢性病互動', cmd: [NODE, ['scripts/check-custom-condition.mjs', BASE]], needsServer: true },
   { key: 'pregnancy', label: '孕期關鍵字（真 /api）', cmd: [NODE, ['scripts/check-pregnancy.mjs', BASE]], needsServer: true },
+  { key: 'a11y', label: '無障礙（鍵盤／焦點／aria）', cmd: [NODE, ['scripts/check-a11y.mjs', BASE]], needsServer: true },
   { key: 'tts', label: '語音朗讀失敗模式', cmd: [NODE, [TSX, 'scripts/check-tts-diagnostic.ts']], needsServer: false },
 ].filter((s) => (ONLY.length === 0 ? true : ONLY.includes(s.key)));
 
