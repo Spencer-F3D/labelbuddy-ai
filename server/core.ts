@@ -537,7 +537,8 @@ export function writeCache(key: string, data: any, model: string, provider: Prov
  * 寬鬆 JSON 解析：免費模型不一定支援 response_format，
  * 因此一律靠提示詞約束，再容忍 markdown 圍欄與前後雜訊。
  */
-function parseJsonLoose(text: string): any | null {
+/** 供測試直接驗證寬鬆解析的容錯行為（純函式、無副作用）。 */
+export function parseJsonLoose(text: string): any | null {
   if (!text) return null;
   const cleaned = text.replace(/```json/gi, '').replace(/```/g, '').trim();
   try {
