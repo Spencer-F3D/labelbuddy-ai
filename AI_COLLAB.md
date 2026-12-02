@@ -169,7 +169,7 @@ npm run ship                   # 或雙擊「一鍵同步.bat」
 
 ## 2. 目前狀態（**每次改完請更新這一節**）
 
-- 最後更新：2026-12-02 11:09（版本 V1.0.1：AC-4 CI 已推上並生效）
+- 最後更新：2026-12-02 11:15（版本 V1.0.1：AC-4 CI 已推上；修正 --ci/--strict-commit 互斥）
 - 最新 commit：見 `git log -1`
 - ★ **2026-12-01 新增**：**單元測試框架（vitest）**。在這之前專案只有「型別檢查 ＋ 33 支專用腳本」，
   沒辦法測「一個純函式餵某個輸入會回什麼」。新增 `vitest.config.ts`、`npm run test` / `test:watch`，
@@ -1439,7 +1439,7 @@ return `<<<${tag}_BEGIN>>>\n${text}\n<<<${tag}_END>>>`;
 
 - `check-consistency.ts`：新增 `readWorktreeStatus()` 真的跑 `git status --porcelain`；讀不到時印「無法判斷」而**不是**當成乾淨。
 - `ship-all.mjs`：第 1 步改為直接 `node <npm-cli.js> run verify:all`（連 tsc／vitest 一起收掉，因為 `verify:all` 已含 lint + test —— 跑兩次只是讓同一件事有兩個真相）。`--skip-checks` 保留但輸出明確標成「不是正式發布」。第 6 步預設帶 `--strict-commit`（可用 `--no-strict-commit` 關掉）。
-- 新增 `.github/workflows/ci.yml`：PR 跑**三個並行 job**（型別／單元測試／13 支靜態檢查，後者逐支回報不中斷）＋ `verify:all` 當最終權威；push 到 main 再加 `check:consistency --ci --strict-commit`。
+- 新增 `.github/workflows/ci.yml`：PR 跑**三個並行 job**（型別／單元測試／13 支靜態檢查，後者逐支回報不中斷）＋ `verify:all` 當最終權威；push 到 main 再加 `check:consistency --ci`。
   - 首次推送被擋：`refusing to allow an OAuth App to create or update workflow .github/workflows/ci.yml without 'workflow' scope`（本機 gh token 只有 `gist / read:org / repo`）。GitHub 禁止任何 token 建立／修改 `.github/workflows/` 下的檔案 —— 那些檔案能跑任意命令、能碰倉庫密鑰，所以有 `repo` 寫權限也一樣擋。**已於 2026-12-02 以 `gh auth refresh -h github.com -s workflow` + device flow 補上並推送，第 4 項（沒有 CI）已實質解決。**
 - 新增 `scripts/verify-e2e.mjs`（`npm run verify:e2e`）：收編六支瀏覽器檢查，自己起 dev server（3311，避開日常 3000）、跑完自己關、找不到瀏覽器就**直接失敗**。
 - `worker.ts` 更正註解並寫明「目前沒有任何一層在硬性守每日額度」（詳見 AC-5）。
@@ -1457,3 +1457,36 @@ return `<<<${tag}_BEGIN>>>\n${text}\n<<<${tag}_END>>>`;
 **怎麼驗證**：`npm run verify:all` 15 關全綠；`npx tsx scripts/check-consistency.ts --ci` 在乾淨工作區應全綠；`npm run verify:e2e --only=cjk` 實測 1／1 通過（17 個畫面、0 處中文殘留）。
 
 **還沒做**：GitHub 上的 Actions 要等這個 commit 推上去才會第一次執行 —— 實際綠燈要等推送後確認。
+
+### 2026-12-02（AC-4 補）CI 與 --strict-commit 互斥：我自己寫的閘門第一次跑就紅了
+
+**問題**：把 `.github/workflows/ci.yml` 推上去後，consistency job 失敗：
+
+```
+❌ 線上 建置於 commit 04bb75a，目前是 3c15f2f — 內容指紋相同
+   → 三個產物仍是同一份程式碼，只是有人在那之後又提交了（--strict-commit）
+```
+
+內容指紋 `aa6ce0226537` **完全相同** —— 同一份程式碼。紅的原因只是「推了一個 workflow 檔，
+commit 換了但沒重新 ship」。任何純文件提交（README、AI_COLLAB、腳本註解）都會重演。
+
+**為什麼這是我的設計錯誤，而不是環境問題**：`--strict-commit` 的語意是「線上產物等於此刻的
+HEAD」。那個語意只在**本機 ship 完的那一刻**成立 —— ship 是自己建置、自己部署、自己驗證的
+原子動作。搬進 CI 就變成自相矛盾：CI 是「每次 push 都跑」，而 push 的內容多數不需要重新
+部署。我在 AC-4 的 changelog 裡自己寫過「永遠紅的檢查最後一定會被加 `|| true` 或刪掉，
+那就等於沒有檢查」—— 然後親手做了一個永遠紅的檢查。
+
+**修法**：
+- CI 只帶 `--ci`；嚴格語意留給 `npm run ship` 第 6 步。
+- `check-consistency.ts` 加硬性防呆：`--ci` 與 `--strict-commit` 同時出現 → 印出原因並 `exit 2`，
+  不讓它被誤加回 CI。防呆本身有註解說明為什麼，否則下一個人只會看到一個莫名其妙的限制。
+- 真正該守的「有人推了程式碼但沒重新 ship」本來就被**內容指紋**那條涵蓋：動到 App 內容，
+  指紋就不同，那條會紅。commit 雜湊只差在「有沒有重新建置」，而純文件提交不需要重新建置。
+
+**驗證**：
+- `npx tsx scripts/check-consistency.ts --ci --strict-commit` → `exit 2` 並印出互斥原因。
+- `npx tsx scripts/check-consistency.ts --ci` → 只紅「工作區乾淨」那條（我自己未提交的改動，
+  正確行為），線上指紋一致。
+- 推上去後 consistency job 轉綠。
+
+**還沒做**：`--strict-commit` 現在只在本機 ship 使用，這正是它該有的位置。

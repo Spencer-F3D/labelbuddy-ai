@@ -69,8 +69,21 @@ const DESKTOP = path.join(homedir(), 'Desktop');
  * `--strict-commit`：把「建置時的 commit 與目前 HEAD 不同」也視為失敗。
  * 預設是**警告**（見 `warnOnly` 的說明）—— 這個工作區同時有多個 AI 在提交，
  * 嚴格語意會讓檢查永遠是紅的。
+ *
+ * ⚠️⚠️ 但這個旗標**不能和 `--ci` 一起用**（2026-12-02 修）。
+ *
+ * 【為什麼】`--strict-commit` 的語意是「線上產物等於此刻的 HEAD」。那個語意只在
+ *   **本機 ship 完的那一刻**成立 —— ship 是自己建置、自己部署、自己驗證的原子動作。
+ *   放進 CI 就變成自相矛盾：任何一次「只改文件」的提交（README、AI_COLLAB、這個
+ *   腳本自己的註解）都會讓「線上建置的 commit ≠ HEAD」，於是那條檢查永遠是紅的。
+ *   實測就發生過：推 `.github/workflows/ci.yml` 時 consistency job 失敗，內容指紋
+ *   `aa6ce0226537` 完全相同（同一份程式碼），只因為 commit 從 `04bb75a` 變成
+ *   `3c15f2f` 就被判失敗 —— 那不是不一致，是判準放錯地方。
+ *
+ *   而「永遠紅的檢查」最後一定會被加 `|| true` 或直接刪掉，那就等於沒有檢查
+ *   （跟原本那行 `const status = '';` 是同一種病）。所以這裡**強制**：兩個旗標
+ *   同時出現就報錯結束，不讓它被誤加回 CI。
  */
-const STRICT_COMMIT = process.argv.includes('--strict-commit');
 /**
  * `--ci`：只在原始碼可觀測的範圍內判定（AC-4）。
  *
@@ -90,7 +103,19 @@ const STRICT_COMMIT = process.argv.includes('--strict-commit');
  *   其餘（本機 dist、APK）明確標成「⏭️ 此環境不適用」，且**不算通過**。
  */
 const CI_MODE = process.argv.includes('--ci');
+const STRICT_COMMIT_REQUESTED = process.argv.includes('--strict-commit');
 
+if (CI_MODE && STRICT_COMMIT_REQUESTED) {
+  console.error(
+    '\n  ❌ --ci 與 --strict-commit 不能同時使用。\n' +
+      '     · --strict-commit 的語意是「線上等於此刻的 HEAD」，只在「本機 ship 完」時成立。\n' +
+      '     · 在 CI 裡它會讓任何純文件提交都變成紅燈（內容指紋相同也一樣）—— 永遠紅的檢查等於沒有檢查。\n' +
+      '     · CI 請只帶 --ci；嚴格語意留給 npm run ship 第 6 步。\n'
+  );
+  process.exit(2);
+}
+
+const STRICT_COMMIT = STRICT_COMMIT_REQUESTED;
 /** APK 的命名模式（與 `build-apk.mjs` 的清理邏輯一致） */
 const APK_PATTERNS = [/^營養放大鏡_.*\.apk$/i, /^LabelBuddyAI_.*\.apk$/i];
 

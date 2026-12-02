@@ -140,9 +140,20 @@ jobs:
   #   `--ci` 只判定**在 runner 上真的能判斷**的項目（原始碼狀態 ＋ 線上 Worker），
   #   其餘明確標成 ⏭️ 不適用（不算通過）。這樣這個 job 才活得到明天。
   #
-  # 【為什麼還要 --strict-commit】
-  #   main 上的 commit 就是「已發布的版本」。建置指紋裡的 commit 與 HEAD 不同
-  #   ＝有人推了程式碼但沒重新 ship ＝線上跑的不是最新 main。那是真的不一致。
+  # 【為什麼「不」帶 --strict-commit】（2026-12-02 修，第一次跑就踩到）
+  #   原本的直覺是「線上建置的 commit 必須等於 HEAD，否則就是推了沒 ship」。
+  #   實際跑下去發現這個判準放錯地方：那次只是推了 .github/workflows/ci.yml，
+  #   內容指紋 aa6ce0226537 完全相同（同一份程式碼），卻因為 commit 從 04bb75a
+  #   變成 3c15f2f 就被判失敗。任何純文件提交（README、AI_COLLAB）都會重演。
+  #
+  #   真正該守的「有人推了程式碼但沒重新 ship」已經被上一條內容指紋涵蓋：
+  #   只要動到 App 內容，指紋就會不同 → 那一條會紅。commit 雜湊只差在
+  #   「有沒有重新建置」，而純文件提交本來就不需要重新建置。
+  #
+  #   永遠紅的檢查最後一定被加 || true 或刪掉 —— 跟原本那行 const status = ''
+  #   是同一種病。所以這裡只帶 --ci；嚴格語意留給本機 npm run ship 第 6 步
+  #   （那裡 ship 是「建置＋部署＋驗證」的原子動作，語意才成立）。
+  #   check-consistency.ts 也加了硬性防呆：兩個旗標同時出現直接 exit 2。
   consistency:
     name: 發布一致性（線上 vs main）
     runs-on: ubuntu-latest
@@ -158,4 +169,4 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run check:consistency -- --ci --strict-commit
+      - run: npm run check:consistency -- --ci
