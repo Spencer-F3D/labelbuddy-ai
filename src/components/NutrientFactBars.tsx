@@ -54,7 +54,7 @@ function factLabel(fact: NutrientFact, language: 'zh-TW' | 'en'): string {
 }
 
 /** 依方向產生下方的數字說明 */
-function factDetail(
+export function factDetail(
   fact: NutrientFact,
   language: 'zh-TW' | 'en',
   t: (key: TranslationKey, vars?: Record<string, string | number>) => string
@@ -107,7 +107,19 @@ function factDetail(
      *    `basisNoteName()`（它只換單位詞，不重組句子）。
      */
     const note = fact.basisNote ? basisNoteName(fact.basisNote, language) : '';
-    return fact.basis === 'per_serving' && note ? `${base}（${note}）` : base;
+    if (fact.basis !== 'per_serving' || !note) return base;
+    /**
+     * ⚠️ 括號寬度依語言而異（2026-12-02 AC-7 續修）。
+     *
+     * 中文排版用全形「（）」是對的（`每份（30 公克）`）；
+     * 但英文介面若沿用全形，會變成 `Per serving（30 g）` ——
+     * 括號是全形、內容是英文，混排而且**不會報錯**。
+     *
+     * 這正是 AC-7 驗收抓到的缺陷：`basisNoteName()` 修好了，
+     * 呼叫端卻把結果重新包回全形括號，等於白修。
+     */
+    const [open, close] = language === 'en' ? [' (', ')'] : ['（', '）'];
+    return `${base}${open}${note}${close}`;
   })();
 
   const amount = t('nutrient.amount', { basis: basisText, value: fact.value, unit });
