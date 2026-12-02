@@ -169,7 +169,7 @@ npm run ship                   # 或雙擊「一鍵同步.bat」
 
 ## 2. 目前狀態（**每次改完請更新這一節**）
 
-- 最後更新：2026-12-02 11:15（版本 V1.0.1：AC-4 CI 已推上；修正 --ci/--strict-commit 互斥）
+- 最後更新：2026-12-02 11:40（版本 V1.0.1：AC-5 每日硬上限、Worker /api 404、TRUST_PROXY 警告）
 - 最新 commit：見 `git log -1`
 - ★ **2026-12-01 新增**：**單元測試框架（vitest）**。在這之前專案只有「型別檢查 ＋ 33 支專用腳本」，
   沒辦法測「一個純函式餵某個輸入會回什麼」。新增 `vitest.config.ts`、`npm run test` / `test:watch`，
@@ -1490,3 +1490,81 @@ HEAD」。那個語意只在**本機 ship 完的那一刻**成立 —— ship �
 - 推上去後 consistency job 轉綠。
 
 **還沒做**：`--strict-commit` 現在只在本機 ship 使用，這正是它該有的位置。
+
+### 2026-12-02（AC-5）濫用防護：每日上限其實不存在、Worker 的 /api 404 回 HTML
+
+計畫書 AC-5 的前提是「把 rate limit / quota 搬到 KV，讓計數不因 isolate 回收而失效」。
+實際去看程式碼，發現問題比「搬到 KV」嚴重得多。
+
+**【問題 1：每日上限從來沒有存在過】**
+`server/core.ts:186` 有 `DAILY_QUOTA = { gemini: 1500, openrouter: 50, nvidia: 100000 }`，
+名字看起來就是每日額度。但同一個檔案的註解自己寫著「僅用於輪替權重（非硬性擋阻）」——
+它唯一的用途是 `orderedProviders()` 裡的排序分母 `usedToday / DAILY_QUOTA`。
+更關鍵的是 `usedToday` 也是 module 層狀態，isolate 重建就歸零。
+
+於是「防濫用」實際上只有一層：per-IP 滑動視窗限流（10 次/60 秒）。
+那一層擋的是「同一個人猛按」。**「一萬個人各按一下」完全沒有任何防護** ——
+每個 IP 都合規，加起來把三家免費額度燒光。
+
+這種缺陷特別難發現，因為它沒有程式碼可以看：不是「寫錯了」，是「不存在」。
+而 README 舊版寫的「守額度靠 DAILY_QUOTA」讓它看起來存在。
+
+**修法**：新增 `server/dailyQuota.ts`。
+- `utcDayKey()` 用 **UTC** 算日期。兩入口本地時區不同（Worker 是 UTC、開發機是 Asia/Taipei），
+  各用各的會讓「今天」變成看機器跑在哪裡。
+- `consumeDailyQuota()` 把「檢查」與「計數」放在**同一次呼叫**。
+  分成 `checkQuota()` + `consumeQuota()` 兩個函式，一定會有人忘記呼叫後者。
+- 三個後端：`createKvBackend`（Worker，`AI_QUOTA` binding）、`createFileBackend`（本機
+  `.quota.json`）、`createMemoryBackend`（降級）。三者都實作同一個 `QuotaBackend` 介面。
+- `createFileBackend` **吞掉所有 I/O 錯誤**（讀不到回 0、寫不進只 warn）。
+  理由：這是護欄，護欄失效該被看見，但不該讓整個服務掛掉。
+- `dailyCapFromEnv()` 複製 `rateLimit.ts` 的教訓：`AI_DAILY_HARD_CAP=0`（關閉）
+  **只在 `NODE_ENV=test` 生效**，正式環境給 0 會被忽略並改回預設 300。
+- KV 的兩個已知限制寫在檔頭，不假裝它是精確的：**非原子**（read→+1→write 並發會少算）、
+  **最終一致**（跨 PoP 有延遲）。要精確就得用 Durable Object，為此多一個 class、
+  binding 與付費方案不值得 —— 這個上限的用途是「別把額度燒光」，不是「精確計費」。
+
+**接線**：`server.ts` 在 per-IP 限流**之後**（貴的操作放後面），`worker.ts` 同一位置。
+Worker 端 memory backend 放在 module 層當單例 —— 若每次請求都新建，
+計數永遠從 0 開始，上限永遠不會觸發，比完全沒有更糟（它讓人以為有防護）。
+未綁 KV 時會印一次警告說明「降級為單一 isolate 內有效」。
+
+`wrangler kv namespace create AI_QUOTA` → `95aeb2df96f749768b6d7c625ff2bf2b`，
+已寫進 `wrangler.toml`。刻意獨立於 `QUIZ_BANK`：題庫是長期資料、額度是每天重置的執行期狀態，
+混在一起以後要備份／遷移題庫時會被迫連計數一起處理。
+
+**反向驗證（這一步才是重點）**：
+- 把 `AI_DAILY_HARD_CAP` 設成 2，連打三次 → 前兩次 200、第三次 429
+  `DAILY_QUOTA_EXCEEDED`，`.quota.json` 內容為 `{"day":"2026-12-02","used":2}`，
+  且第三次**沒有**把 used 加到 3（被擋的請求不該繼續計數）。
+- **重啟 server 後再打一次 → 仍然是 429**。這正是這次修復的核心：
+  舊的記憶體版本在這裡會回 200，因為計數歸零了。
+- `GET /api/health` 不受影響（不是 AI 路徑）；`GET /api/typo` 回 JSON 404。
+
+**【問題 2：Worker 的未知 /api/* 回 200 + HTML】**
+`wrangler.toml` 有 `not_found_handling="single-page-application"`，
+所以 `GET /api/typo` 會被 SPA fallback 吃成「200 + 首頁 HTML」。
+前端 `response.json()` 當場拋錯，使用者看到「系統忙碌中」，
+而本機 `server.ts` 早就回 JSON 404（2026-11-30 審查 B10 修的）。
+又是一個「本機對、線上錯」。
+
+**修法**：在 `ASSETS.fetch` **之前**攔下 `/api` 與 `/api/*`。順序是關鍵 ——
+放在後面就沒意義了，SPA fallback 已經回 200。
+用 `startsWith` 而不是再建一張表，因為「路徑對但方法錯」已由 `ROUTES` 命中時回 405。
+
+反向驗證：把修復拿掉，`workerRouting.test.ts` 立刻 4 條失敗（`Tests 4 failed | 3 passed`）。
+測試裡刻意**不提供** `env.ASSETS`，這樣才驗得到「404 是在碰靜態資源之前決定的」。
+
+**【問題 3：TRUST_PROXY 是靜默的風險】**
+`clientIpFrom()` 只在 `TRUST_PROXY=1` 時採信 `x-forwarded-for`，
+但那個標頭客戶端可以自己填。設錯不會有任何錯誤訊息 —— 只有帳單會說。
+修法：`server.ts` 開機時印出明確警告（四行，說明什麼情況下安全、什麼情況下等於沒有防護）。
+Worker 端不受影響（讀 `request.cf.clientIp`）。
+
+**驗證**：`npx vitest run` → `Test Files 7 passed (7)`、`Tests 154 passed (154)`、**0 expected fail**；
+`npx tsc --noEmit` exit 0；`npm run verify:all` 15 關全綠（`check:version` 14 通過 / 0 失敗）。
+新增測試：`server/__tests__/dailyQuota.test.ts`（25 條）、`server/__tests__/workerRouting.test.ts`（7 條）。
+
+**還沒做／有疑問**：
+- KV 的非原子性與最終一致性是刻意的取捨，不是待辦。若哪天真的需要精確計數，再評估 Durable Object。
+- `.quota.json` 放專案根目錄（已 gitignore）。放 `os.tmpdir()` 會在下一次開機被清掉，等於每天歸零。

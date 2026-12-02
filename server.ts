@@ -27,6 +27,9 @@
 
 import express from 'express';
 import path from 'path';
+// AC-5：本機每日額度計數要落地成檔案。用靜態 import 而不是 `require()` ——
+// package.json 是 "type": "module"，`require` 在這裡執行期根本不存在。
+import fs from 'fs';
 import { createServer as createViteServer } from 'vite';
 
 import { recognizeNutritionFromImage } from './server/ocrLabel';
@@ -53,6 +56,19 @@ import {
   isAiRoute,
   rateLimitResult,
 } from './server/rateLimit';
+/**
+ * 每日全域硬上限（AC-5，2026-12-02）。
+ *
+ * 【與上面的 per-IP 限流差在哪】限流擋的是「一個人猛按」；
+ *   這一層擋的是「一萬個人各按一下」—— 後者換 IP 就繞過限流，
+ *   但每一次都在燒同一份免費額度。
+ */
+import {
+  consumeDailyQuota,
+  createFileBackend,
+  dailyCapFromEnv,
+  dailyQuotaResult,
+} from './server/dailyQuota';
 
 const app = express();
 // 允許以環境變數覆寫埠號（雲端平台會要求監聽 $PORT）
@@ -111,6 +127,34 @@ const deps: CoreDeps = {
   quizBank: makeMemoryQuizBankStore(),
 };
 
+/**
+ * 每日 AI 硬上限的後端（AC-5，2026-12-02）。
+ *
+ * 【為什麼本機用檔案而不是記憶體】
+ *   記憶體版在 `npm run dev` 每次存檔重啟就歸零 —— 那等於沒有上限，
+ *   而且會讓人誤以為「測過了」。用檔案至少跨重啟還在，行為接近線上。
+ *
+ * 【為什麼放在專案根目錄而不是 os.tmpdir()】
+ *   放 tmpdir 會在下一次開機被清掉（Windows 尤其），等於每天歸零；
+ *   放專案根目錄至少重開機還在。該檔已在 `.gitignore`（`.quota.json`）。
+ *
+ * ⚠️ 寫入失敗（例如唯讀部署）不會讓服務壞掉，但會在 log 留下警告 ——
+ *    見 `createFileBackend` 的註解：護欄失效應該被看見，不是被吞掉。
+ */
+const DAILY_HARD_CAP = dailyCapFromEnv(process.env);
+const quotaBackend = createFileBackend(path.join(process.cwd(), '.quota.json'), {
+  readFile(file) {
+    try {
+      return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    } catch {
+      return null;
+    }
+  },
+  writeFile(file, content) {
+    fs.writeFileSync(file, content, 'utf8');
+  },
+});
+
 /** 把 Express 的 headers 物件轉成標準 Headers（handler 的統一介面） */
 function toHeaders(raw: unknown): Headers {
   const out = new Headers();
@@ -145,6 +189,28 @@ function route(handler: (body: any, headers: Headers, deps: CoreDeps) => Promise
         if (!limit.allowed) {
           const blocked = rateLimitResult(limit.retryAfterSec);
           res.status(blocked.status).set('Retry-After', String(limit.retryAfterSec)).json(blocked.json);
+          return;
+        }
+
+        /**
+         * ★ 2026-12-02（AC-5）：每日全域硬上限。
+         *
+         * 【為什麼放在 per-IP 限流「之後」】
+         *   順序影響的是**誰先被擋**：per-IP 只擋猛按的人（便宜、不看後端），
+         *   擺前面可以讓那些請求連後端讀寫都不必做。
+         *   全域計數要讀檔／讀 KV，比較貴，只在通過前者後才檢查。
+         *
+         * 【這裡不 try/catch 的理由】
+         *   `consumeDailyQuota` 內部已經吞掉後端錯誤（讀不到回 0、寫不進只警告）。
+         *   這裡若再包一層 catch 反而會讓「後端壞掉」變成靜默放行。
+         */
+        const quota = await consumeDailyQuota(quotaBackend, DAILY_HARD_CAP);
+        if (!quota.allowed) {
+          const blocked = dailyQuotaResult(quota);
+          console.warn(
+            `[LabelBuddy AI] 每日 AI 額度已用完（${quota.used}/${quota.limit}，後端 ${quota.backend}）—— 擋下 ${req.path}`,
+          );
+          res.status(blocked.status).json(blocked.json);
           return;
         }
       }
@@ -231,6 +297,38 @@ app.use('/api', (req, res) => {
 
 // 整合 Vite 中介軟體 (開發與生產模式)
 async function startServer() {
+  /**
+   * ★ 2026-12-02（AC-5 / BS-6）：`TRUST_PROXY` 的開機警告。
+   *
+   * 【為什麼要有這個警告】
+   *   `clientIpFrom` 只有在 `TRUST_PROXY=1` 時才採信 `x-forwarded-for`。
+   *   但那個標頭**客戶端可以自己填** —— 一旦你在「直接對外」的部署上
+   *   打開它，任何人只要每次換一個假 IP 就能繞過 per-IP 限流。
+   *
+   *   這是最容易被誤觸的設定（很多部署文件會說「在 proxy 後面就設一下」），
+   *   而誤觸的後果不會有任何錯誤訊息 —— 只有帳單會告訴你。
+   *   所以這裡在開機時明確印出來，讓設錯的人至少有一次機會看到。
+   */
+  const trustProxy = /^(1|true|yes)$/i.test(process.env.TRUST_PROXY ?? '');
+  if (trustProxy) {
+    console.warn(
+      '[LabelBuddy AI] ⚠️ TRUST_PROXY 已啟用：per-IP 限流改讀 x-forwarded-for 的第一項。\n' +
+        '    這只有在「本服務確實跑在你自己控制的反向代理後面」時才安全。\n' +
+        '    若這個 port 是直接對外（含區網、ngrok、Cloudflare Tunnel 直連），\n' +
+        '    任何人都能每次帶不同的假 IP 繞過限流 —— 請確認後再保留這個設定。',
+    );
+  }
+
+  /**
+   * 每日上限的開機提示（AC-5）。
+   * `DAILY_HARD_CAP <= 0` 代表上限關閉 —— 這在正式環境不該出現，
+   * 但 `dailyCapFromEnv` 已經擋掉「生產設 0」的情況，這裡只回報實際值。
+   */
+  console.log(
+    `[LabelBuddy AI] 每日 AI 硬上限：${DAILY_HARD_CAP <= 0 ? '已關閉（AI_DAILY_HARD_CAP=0）' : `${DAILY_HARD_CAP} 次`}` +
+      `｜後端：${quotaBackend.name}（.quota.json）`,
+  );
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },

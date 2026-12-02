@@ -76,3 +76,16 @@ AI_CACHE_TTL_MS = "86400000"
 [[kv_namespaces]]
 binding = "QUIZ_BANK"
 id = "6f4cf68e962f4dae9d1e1e1beb85dd28"
+
+# 每日 AI 額度計數（AC-5，2026-12-02）。
+#
+# 【為什麼要獨立一個 namespace 而不是塞進 QUIZ_BANK】
+#   兩者的生命週期完全不同：題庫是**長期資料**（使用者產生的題目，要留著），
+#   額度計數是**每天重置的執行期狀態**。混在一起的話，
+#   以後想對題庫做備份／遷移／清理時，會被迫連計數一起處理。
+#
+# 【降級的後果】這個 binding 拿掉的話 Worker 仍能跑，但每日上限
+#   只在單一 isolate 內有效（isolate 回收就歸零）——見 dailyQuota.ts 檔頭。
+[[kv_namespaces]]
+binding = "AI_QUOTA"
+id = "95aeb2df96f749768b6d7c625ff2bf2b"

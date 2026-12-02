@@ -47,6 +47,22 @@ import {
   isAiRoute,
   rateLimitResult,
 } from './server/rateLimit';
+/**
+ * 每日全域硬上限（AC-5，2026-12-02）。
+ *
+ * ⚠️ 這裡的後端是 **KV**（若綁定了 `AI_QUOTA`），否則降級成 module 記憶體。
+ *    記憶體版的已知限制寫在 `dailyQuota.ts` 的檔頭：isolate 重建就歸零，
+ *    而 isolate 什麼時候被回收是 Cloudflare 決定的 —— 也就是說
+ *    降級模式下這個上限**只是盡力而為**，不是保證。
+ */
+import {
+  consumeDailyQuota,
+  createKvBackend,
+  createMemoryBackend,
+  dailyCapFromEnv,
+  dailyQuotaResult,
+  type QuotaBackend,
+} from './server/dailyQuota';
 
 /**
  * 平台相依能力。
@@ -128,7 +144,39 @@ export interface Env {
    * ⚠️ optional：未綁定時不注入 `deps.quizBank`，功能自動降級（見 quizBank.ts）。
    */
   QUIZ_BANK?: KvLike;
+  /**
+   * 每日 AI 額度計數（AC-5，2026-12-02）。
+   *
+   * 【為什麼需要它】`checkRateLimit` 的計數放在 module 層，isolate 一被回收
+   *   就歸零 —— 那是**防不住**「很多人各按一下」的。這個 KV 記的是
+   *   「今天總共用了幾次」，跨 isolate、跨 PoP 都看得到。
+   *
+   * ⚠️ optional：未綁定時降級成記憶體（見 `dailyQuota.ts`），
+   *    功能不會壞，但上限只在單一 isolate 內有效。
+   */
+  AI_QUOTA?: KvLike;
   [key: string]: unknown;
+}
+
+/**
+ * 每日硬上限（AC-5）。
+ *
+ * 【為什麼 memory backend 要放 module 層當單例】
+ *   每次請求都 `createMemoryBackend()` 的話，計數每次從 0 開始，
+ *   那個上限就永遠不會觸發 —— 看起來有、實際沒有，
+ *   比完全沒有更糟（因為它讓人以為有防護）。
+ */
+let cachedMemoryQuota: QuotaBackend | null = null;
+function memoryQuotaBackend(): QuotaBackend {
+  if (!cachedMemoryQuota) {
+    cachedMemoryQuota = createMemoryBackend();
+    console.warn(
+      '[LabelBuddy AI] 未綁定 AI_QUOTA KV —— 每日上限降級為「單一 isolate 內有效」。' +
+        ' isolate 被回收後計數會歸零，這個上限因此只是盡力而為。' +
+        ' 要真正的跨請求上限：wrangler kv namespace create AI_QUOTA 後在 wrangler.toml 綁定。',
+    );
+  }
+  return cachedMemoryQuota;
 }
 
 export default {
@@ -193,6 +241,38 @@ export default {
           const blocked = rateLimitResult(limit.retryAfterSec);
           return jsonResponse(blocked, { 'Retry-After': String(limit.retryAfterSec) });
         }
+
+        /**
+         * ★ 2026-12-02（AC-5）：每日全域硬上限。
+         *
+         * 【與上面 per-IP 限流的差別】上面擋「一個人猛按」，換 IP 就繞過；
+         *   這裡擋「很多人各按一下」，共用同一份免費額度。
+         *
+         * 【後端選擇】綁了 `AI_QUOTA` KV 就用 KV（跨 isolate 有效）；
+         *   沒綁就降級成記憶體，並在 console 留一次警告 ——
+         *   **降級要吵**，否則「有上限」這件事會變成看部署設定才知道的祕密。
+         *
+         * 【為什麼每次請求都重新建 backend 物件】`env` 是 per-request 的
+         *   （見上方 `deps` 的說明），module 層拿不到它。物件本身很輕
+         *   （只有一個 closure），不是每請求讀一次 KV 以外的成本。
+         */
+        const quotaBackend: QuotaBackend = env.AI_QUOTA
+          ? createKvBackend(env.AI_QUOTA)
+          : memoryQuotaBackend();
+        const quota = await consumeDailyQuota(
+          quotaBackend,
+          dailyCapFromEnv({
+            AI_DAILY_HARD_CAP:
+              typeof env.AI_DAILY_HARD_CAP === 'string' ? env.AI_DAILY_HARD_CAP : undefined,
+          }),
+        );
+        if (!quota.allowed) {
+          const blocked = dailyQuotaResult(quota);
+          console.warn(
+            `[LabelBuddy AI] 每日 AI 額度已用完（${quota.used}/${quota.limit}，後端 ${quota.backend}）—— 擋下 ${url.pathname}`,
+          );
+          return jsonResponse(blocked);
+        }
       }
 
       try {
@@ -230,6 +310,40 @@ export default {
           json: { error: 'INTERNAL_ERROR', message: '系統忙碌中，請稍後再試一次。' },
         });
       }
+    }
+
+    /**
+     * ★ AC-5 / BF-11（2026-12-02）：未知的 `/api/*` 一律回 JSON 404。
+     *
+     * 【為什麼】
+     *   上面 `const route = ROUTES[url.pathname]` 沒命中時，程式會一路掉到
+     *   下面的靜態資源處理。`wrangler.toml` 設了
+     *   `not_found_handling = "single-page-application"`，所以 `GET /api/typo`
+     *   會拿到**一份 HTML 首頁**（狀態碼 200）。
+     *
+     *   前端的 `response.json()` 當場拋錯 → 使用者看到「系統忙碌中」，
+     *   而除錯的人看到的是一堆 HTML，很難判斷是自己把路徑打錯。
+     *
+     *   本機的 `server.ts` 早在 2026-11-30 就補了同樣的 handler（回
+     *   `NOT_FOUND` + 這條路徑）。少了這一段，同一支客戶端在本機拿 404 JSON、
+     *   在線上拿 200 HTML —— 典型的「本機對、線上錯」，而且只有線上才看得到。
+     *
+     * 【為什麼放在 ASSETS 之前而不是之後】
+     *   放在之後沒有意義：SPA fallback 已經把 404 吃掉了，`env.ASSETS.fetch`
+     *   對 `/api/typo` 直接回 200 + index.html，根本不會走到「之後」。
+     *
+     * 【為什麼用 `startsWith` 而不是再建一張表】
+     *   這裡要判斷的是「這是不是一個 API 路徑」而不是「它該用哪個方法」——
+     *   方法錯誤的情況上面 `route` 命中時已經回過 405 了。認得的方法不會走到這裡。
+     */
+    if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+      return jsonResponse({
+        status: 404,
+        json: {
+          error: 'NOT_FOUND',
+          message: `找不到 API 路徑 ${request.method} ${url.pathname}。`,
+        },
+      });
     }
 
     // 其餘路徑交給靜態資源（前端）。

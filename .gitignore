@@ -17,6 +17,11 @@ bun.lock
 .dev.vars
 .wrangler/
 
+# 本機端每日 AI 額度計數（AC-5，server/dailyQuota.ts 的檔案後端）。
+# 內容只有「今天用掉幾次」，但它是執行期狀態、會每天變動，
+# 提交它只會讓每次 commit 都帶一個無意義的 diff。
+.quota.json
+
 # 驗證腳本的打包產物（npm run ocr:smoke / verify:conditions 會產生，用後即丟）
 .ocr-smoke.mjs
 .verify-conditions.mjs
