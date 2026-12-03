@@ -24,8 +24,9 @@
  * 【測試原則】
  *   斷言的是**函式當前的真實行為**，不是「我覺得應該要是什麼」。
  *   若某條期望值看起來不對，正確做法是修 production code，而不是改這裡。
- *   （例如 `profileName('pregnant', …)` 目前會退回中文，那是已知缺漏，
- *     本檔把它標成「已知缺口」而不是「正確行為」。）
+ *   （例如 `profileName('pregnant', …)` 曾退回中文，那是 2026-12-03 修掉的
+ *     缺口 —— 當時本檔把它標成「已知缺口」而不是「正確行為」，
+ *     修好後改為要求 100% 覆蓋。）
  */
 
 import { describe, it, expect } from 'vitest';
@@ -192,39 +193,46 @@ describe('身分／病症的英文表必須涵蓋各自來源的每一個 id', (
   });
 
   /**
-   * ★ 已知缺漏（2026-12-03 發現，已回報）：
-   *   `PROFILE_NAME_EN`（`bilingual.ts:73`）**沒有 `pregnant`**，
-   *   但 `LearnerProfileId` 有它、`getProfilesInDataOrder()` 也會回傳它。
-   *   → 英文介面在孕婦身分下會看到中文「孕婦」
-   *     （`server/core.ts:1260`、`server/handlers.ts:421` 都走這條路）。
+   * ★ 2026-12-03（AC-8 收尾）：原本這支測試是「容忍缺漏」的版本。
    *
-   *   這裡**不**斷言「涵蓋所有 id」——那會是一支永遠紅的測試，
-   *   而修 production code 不在本次範圍。改為釘住「缺席時必須安全退回
-   *   fallback」這個真正的函式契約：畫面會露出中文，但絕不會是
-   *   `undefined`。等 `PROFILE_NAME_EN` 補上 `pregnant` 之後，
-   *   這支測試仍應成立（因為它測的是 fallback，不是缺漏本身）。
+   *   當時 `PROFILE_NAME_EN` 沒有 `pregnant`，而 `LearnerProfileId` 有它、
+   *   `getProfilesInDataOrder()` 也會回傳它 —— 於是英文介面在孕婦身分下
+   *   會看到中文「孕婦」（`server/core.ts:1260`、`server/handlers.ts:421`
+   *   都走這條路）。那時測試只能釘住「缺席時安全退回 fallback」。
+   *
+   *   `pregnant` 補上之後，容忍版本會退化成一隻**空的**測試：
+   *   pregnant 再被刪掉也不會紅。所以改成要求 100% 覆蓋。
    */
-  it('PROFILE_NAME_EN 缺席時安全退回 fallback（目前 pregnant 落在這條路上；補齊後仍須成立）', () => {
+  it('PROFILE_NAME_EN 涵蓋 getProfilesInDataOrder() 的每一個 id', () => {
     const profileIds = getProfilesInDataOrder().map((p) => p.id);
-    // 先確認來源真的包含 pregnant —— 否則這支測試會變成空轉
-    expect(profileIds).toContain('pregnant');
+    expect(profileIds).toContain('pregnant'); // 防止來源端先少了它
+
+    const missing = profileIds.filter(
+      (id) => !Object.prototype.hasOwnProperty.call(PROFILE_NAME_EN, id)
+    );
+    expect(missing, `這些身分 id 沒有英文名稱：${missing.join(', ')}`).toEqual([]);
 
     for (const id of profileIds) {
-      const profile = getProfilesInDataOrder().find((p) => p.id === id);
-      const fallback = profile?.name ?? id;
-      const out = profileName(id, fallback, 'en');
-      // 契約：一定有字串、不會是 undefined／"undefined"／空字串
-      expect(typeof out).toBe('string');
-      expect(out).not.toBe('undefined');
+      const out = profileName(id, '（fallback）', 'en');
+      expect(out, `${id} 取到的英文名稱是空的`).not.toBe('（fallback）');
       expect(out.length).toBeGreaterThan(0);
-      // 收錄過的 id → 英文；未收錄 → 原樣退回 fallback（不憑空捏造）
-      if (Object.prototype.hasOwnProperty.call(PROFILE_NAME_EN, id)) {
-        expect(out).toBe(PROFILE_NAME_EN[id]);
-        expect(CJK.test(out), `${id} 的英文名稱含中文字`).toBe(false);
-      } else {
-        expect(out).toBe(fallback);
-      }
+      expect(CJK.test(out), `${id} 的英文名稱含中文字：${out}`).toBe(false);
     }
+  });
+
+  it('英文介面：孕婦身分不再顯示中文（2026-12-03 修正的缺口）', () => {
+    // 這條路徑是使用者真正看得到的：身分卡片與提示詞都呼叫 profileName()。
+    expect(profileName('pregnant', '孕婦', 'en')).toBe('Pregnant woman');
+    expect(CJK.test(profileName('pregnant', '孕婦', 'en'))).toBe(false);
+    // 中文介面不受影響
+    expect(profileName('pregnant', '孕婦', 'zh-TW')).toBe('孕婦');
+  });
+
+  it('未收錄的未知 id 仍安全退回 fallback（不憑空捏造英文名）', () => {
+    const out = profileName('__not_a_profile__', '未知身分', 'en');
+    expect(out).toBe('未知身分');
+    expect(typeof out).toBe('string');
+    expect(out).not.toBe('undefined');
   });
 });
 

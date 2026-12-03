@@ -80,6 +80,21 @@ export const PROFILE_NAME_EN: Record<string, string> = {
    */
   senior: 'Older adult',
   child: 'Child aged 6 to 12',
+  /**
+   * ★ 2026-12-03（AC-8 收尾）：補上原本漏掉的 pregnant。
+   *
+   * 【為什麼是 bug】
+   *   `LearnerProfileId` 有 `pregnant`（2026-10-04 新增），
+   *   `getProfilesInDataOrder()` 也會回傳它，但這份對照表沒有它 ——
+   *   於是英文介面在孕婦身分下會顯示中文「孕婦」。
+   *   這正是本檔開頭警告的形狀：**不報錯，只在特定身分才看得到**。
+   *   中文模式永遠測不出來。
+   *
+   * 【為什麼寫 'Pregnant woman' 而不是 'Pregnancy'】
+   *   與 `learnerProfiles.ts` 的命名原則一致 —— 身分卡片顯示的是「人」，
+   *   不是「狀態」。同理也不寫任何評價或風險描述。
+   */
+  pregnant: 'Pregnant woman',
   teen: 'Teenager aged 13 to 18',
   fitness: 'Adult training for muscle gain',
   young: 'Young adult who mostly eats out or buys convenience-store food',

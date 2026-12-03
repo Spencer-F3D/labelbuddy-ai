@@ -501,10 +501,10 @@ describe('D. buildSystemInstruction：上限 vs 目標值的方向標記', () =>
       for (const { nutrient, label } of labelled) {
         const line = block.split('\n').find((l) => l.includes(`${nutrient}:`));
         expect(line, `${profile} 的數字清單缺少 ${nutrient}`).toBeDefined();
-        // 方向標籤目前是中文（見下方已知缺口）；修正後會變成英文。
-        // 兩種都接受 —— 這支測試守的是「目標／上限不能標反」，不是標籤語言。
-        const TARGET_MARKER = /目標值|Target|target/;
-        const LIMIT_MARKER = /上限|Daily limit|Limit/;
+        // 2026-12-03：production 已修好，英文模式一律英文標籤。
+        // 不再容忍中文 —— 容忍等於讓缺陷可以悄悄回來。
+        const TARGET_MARKER = /\(target: /;
+        const LIMIT_MARKER = /\(limit: /;
         const marker = label === 'target' ? TARGET_MARKER : LIMIT_MARKER;
         expect(line, `${profile} 的 ${nutrient} 應標為 ${label}：${line}`).toMatch(marker);
         // 反向檢查：不能被標成相反的方向（這才是真正的風險）
@@ -515,43 +515,44 @@ describe('D. buildSystemInstruction：上限 vs 目標值的方向標記', () =>
   }
 });
 
-describe('D. buildSystemInstruction：方向標記（已知缺口，但不祝福缺陷）', () => {
+describe('D. buildSystemInstruction：英文模式的方向標記必須是英文', () => {
   /**
-   * ⚠️ 已知缺口 —— `server/core.ts:1250-1258`（`numericLines`）
+   * ★ 2026-12-03（AC-8 收尾，缺陷已修）—— `server/core.ts`（`numericLines`）
    *
-   *   英文模式下，`numericLines` 的營養素名稱與單位都換成英文了，
-   *   但**方向標籤仍是寫死的中文**：
+   *   原本英文模式下營養素名稱與單位換成英文，**方向標籤卻仍寫死中文**：
    *
    *     `   - Sodium: 2000 mg （上限：超過是壞事）`
    *
-   *   後果：全形括號 + 中文，與上面「每日參考值」的英文半形 `(...)` 不對稱
-   *   （那一邊在 AC-7 已改成半形，這裡漏改）。
+   *   整份英文清單就這一段是中文，而且是全形括號，與「每日參考值」那一段
+   *   的英文半形 `(...)` 不對稱。模型要靠中文才讀得懂方向。
    *
-   *   本次**不修**：那是 prompt 內部指令、不是使用者可見輸出，
-   *   而改動它會影響模型產出，屬另一個決定，不在 AC-8 範圍。
+   *   修法：`dir` 跟著 `isEnglish` 走，英文模式給英文標籤。
    *
-   *   → 因此這裡**不斷言中文**（斷言中文等於把缺陷寫成規格，
-   *     修好之後這支測試就得被刪掉）。
-   *     改為斷言一個「修好前後都成立」的不變量：每一行都必須帶方向標記，
-   *     且營養素名稱與單位已是英文。
-   *     等 `server/core.ts:1250-1258` 改成英文標籤後，這支測試仍應通過。
+   *   ⚠️ 這支測試**必須**嚴格到「中文就紅」——
+   *      先前版本同時接受中英兩種寫法，那會讓缺陷可以悄悄回來。
    */
-  it('英文模式的每個數值列都帶方向標記，且名稱／單位已是英文', () => {
+  it('英文模式：每一列都有英文方向標記，且整行不含中文', () => {
     const block = numericBlock(buildSystemInstruction('senior', 'en'));
     const lines = block.split('\n').filter((l) => l.trim().startsWith('- '));
     expect(lines.length).toBeGreaterThan(0);
 
-    // 方向標記：現在是中文「上限／目標值」，修正後應為英文 Daily limit／Target。
-    // 兩種寫法都接受 —— 這支測試守的是「標記存在」，不是「標記是哪種語言」。
-    const DIRECTION_MARKER = /[（(](?:上限|目標值|Daily limit|Target)[：: ]/;
-    // 標記之前的部分是「名稱 + 數值 + 單位」，那一段在英文模式必須是純英文/數字。
+    const DIRECTION_MARKER = /\((?:target|limit): /;
     const CJK = /[\u4e00-\u9fff]/;
+    // 全形括號也不該出現在英文模式的指令裡（與 AC-7 的修正一致）
+    const FULLWIDTH = /[\uFF08\uFF09]/;
 
     for (const line of lines) {
-      expect(line, `數值列缺少方向標記：${line}`).toMatch(DIRECTION_MARKER);
-      const head = line.split(DIRECTION_MARKER)[0];
-      expect(CJK.test(head), `數值列的名稱或單位仍有中文：${head}`).toBe(false);
+      expect(line, `數值列缺少英文方向標記：${line}`).toMatch(DIRECTION_MARKER);
+      expect(CJK.test(line), `英文模式的數值列仍有中文：${line}`).toBe(false);
+      expect(FULLWIDTH.test(line), `英文模式的數值列仍有全形括號：${line}`).toBe(false);
     }
+  });
+
+  it('英文模式：至少各有一個 limit 與 target 標記（不是全部標成同一種）', () => {
+    // 防止「全部寫死成 limit」這種退步 —— 那會讓蛋白質被講成超標。
+    const block = numericBlock(buildSystemInstruction('senior', 'en'));
+    expect(block).toMatch(/\(limit: /);
+    expect(block).toMatch(/\(target: /);
   });
 
   it('中文模式的數值列同樣都帶方向標記（行為對稱）', () => {

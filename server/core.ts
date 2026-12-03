@@ -1250,10 +1250,19 @@ export function buildSystemInstruction(
   const directionMap = getNutrientDirections(profile.id);
   const numericLines = Object.entries(profile.numericLimits)
     .map(([name, l]) => {
+      // ⚠️ 2026-12-03（AC-8 收尾）：方向標籤必須跟著語言走。
+      //    原本不分語言一律用中文，於是英文提示詞裡出現
+      //    「   - Sodium: 2000 mg （上限：超過是壞事）」——整份清單就這一段是中文。
+      //    模型靠中文才讀得懂方向，而且它會遵守「輸出用英文」
+      //    後將方向語意也一併中文化。英文下改用英文標籤。
       const dir =
         directionMap[name] === 'target'
-          ? '（目標值：達到或超過是好事）'
-          : '（上限：超過是壞事）';
+          ? isEnglish
+            ? '(target: reaching or exceeding this is good)'
+            : '（目標值：達到或超過是好事）'
+          : isEnglish
+            ? '(limit: exceeding this is bad)'
+            : '（上限：超過是壞事）';
       return `   - ${nutrientName(name, language)}: ${l.value} ${unitName(l.unit, language)} ${dir}`;
     })
     .join('\n');
