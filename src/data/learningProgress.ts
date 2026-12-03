@@ -20,6 +20,7 @@
  */
 
 import type { LearningProgress, QuizAttempt } from '../types';
+import { getItem, setItem } from './storage';
 
 export const LEARNING_PROGRESS_KEY = 'labelbuddy_learning_progress_v1';
 
@@ -34,7 +35,7 @@ const EMPTY: LearningProgress = { readCardIds: [], attempts: [], lastVisitedAt: 
  */
 export function loadProgress(): LearningProgress {
   try {
-    const raw = localStorage.getItem(LEARNING_PROGRESS_KEY);
+    const raw = getItem(LEARNING_PROGRESS_KEY);
     if (!raw) return { ...EMPTY };
     const parsed = JSON.parse(raw) as Partial<LearningProgress>;
     return {
@@ -50,7 +51,7 @@ export function loadProgress(): LearningProgress {
 /** 寫入進度。無痕模式或儲存空間不足時靜默失敗，不影響學習功能。 */
 export function saveProgress(progress: LearningProgress): void {
   try {
-    localStorage.setItem(LEARNING_PROGRESS_KEY, JSON.stringify(progress));
+    setItem(LEARNING_PROGRESS_KEY, JSON.stringify(progress));
   } catch {
     /* 靜默失敗 */
   }

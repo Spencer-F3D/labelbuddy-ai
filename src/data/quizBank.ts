@@ -28,6 +28,7 @@
  */
 
 import type { QuizQuestion } from '../types';
+import { getItem, setItem } from './storage';
 
 export const QUIZ_BANK_KEY = 'labelbuddy_quiz_bank_v1';
 
@@ -77,7 +78,7 @@ export function loadQuizBank(): LocalQuizBank {
   if (cache) return cache;
   const empty: LocalQuizBank = { version: 0, questions: [] };
   try {
-    const raw = localStorage.getItem(QUIZ_BANK_KEY);
+    const raw = getItem(QUIZ_BANK_KEY);
     if (!raw) {
       cache = empty;
       return cache;
@@ -97,7 +98,7 @@ export function loadQuizBank(): LocalQuizBank {
 export function saveQuizBank(bank: LocalQuizBank): void {
   cache = bank;
   try {
-    localStorage.setItem(QUIZ_BANK_KEY, JSON.stringify(bank));
+    setItem(QUIZ_BANK_KEY, JSON.stringify(bank));
   } catch {
     /* 無痕模式或容量不足時靜默失敗：功能退化為「這次可用」，不影響其他部分 */
   }
@@ -156,7 +157,7 @@ interface SyncCursor {
 
 function readSyncCursor(): SyncCursor {
   try {
-    const raw = localStorage.getItem(QUIZ_SYNC_SINCE_KEY) ?? '';
+    const raw = getItem(QUIZ_SYNC_SINCE_KEY) ?? '';
     const [tsPart, idPart = ''] = raw.split('|');
     const ts = Number(tsPart);
     return {
@@ -170,7 +171,7 @@ function readSyncCursor(): SyncCursor {
 
 function writeSyncCursor(cursor: SyncCursor): void {
   try {
-    localStorage.setItem(QUIZ_SYNC_SINCE_KEY, `${cursor.since}|${cursor.afterId}`);
+    setItem(QUIZ_SYNC_SINCE_KEY, `${cursor.since}|${cursor.afterId}`);
   } catch {
     /* 存不進去只會讓下次多抓一次，不影響正確性 */
   }

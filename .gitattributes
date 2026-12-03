@@ -1,0 +1,54 @@
+# ============================================================================
+# 二進位檔標記（2026-12-03）
+# ============================================================================
+# 【這個檔案刻意很小 —— 只標二進位檔，不鎖行尾】
+#
+# 為什麼不鎖行尾（`*.ts text eol=lf`）：
+#   實測這個 repo 目前有 **44 個檔案是 CRLF**，包含
+#     server/core.ts (1665)、src/App.tsx (4760)、src/types.ts (517)、
+#     src/data/learnerProfiles.ts (603)、package.json (81) …
+#   一旦加上 `text eol=lf`，git 會認為這 44 個檔案「需要重新正規化」，
+#   於是下一次 commit 會把它們全部改寫成 LF ——
+#   約 1.7 萬行的 diff，但語意零變更。
+#
+#   那正是 AC-7 花力氣清掉的「整檔 diff 污染」，只是方向相反。
+#   在「修 bug 讓專案可移植」這個範圍裡做整庫改寫是範圍蔓延，
+#   所以**留給另一個明確的決定**（需要一次 `git add --renormalize .`
+#   加上全量迴歸測試）。
+#
+# 【那要怎麼防止 CRLF 污染復發】
+#   短期：commit 前跑 `git diff --stat`，若某個只改幾行的檔案出現
+#         上千行變更，就是又被工具改寫成 CRLF 了。
+#   長期：決定做整庫正規化時，在同一個 commit 裡
+#         ① 加上 `*.ts text eol=lf` 等規則
+#         ② 執行 `git add --renormalize .`
+#         ③ 確認 `npx vitest run` 與 `npx tsc --noEmit` 仍全綠
+#         （行尾變更不該影響語意，若有測試變紅就代表某處依賴了 CRLF）
+# ============================================================================
+
+# 圖片
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.webp binary
+*.ico  binary
+*.svg  -text
+
+# 字型
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.otf   binary
+*.eot   binary
+
+# 其他
+*.pdf  binary
+*.zip  binary
+*.gz   binary
+*.mp3  binary
+*.mp4  binary
+*.wav  binary
+
+# 文件與資料：不要做行尾轉換（避免 diff 噪音）
+*.lock -text
